@@ -1,0 +1,19 @@
+# Secrets — never commit real values; use .env locally / GitHub Secrets in CI
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*credentials*
+*secret*
+
+# Build artifacts
+*.AppImage
+appimage/AppDir/
+appimage/squashfs-root/
+appimage/buildtools/
+appimage/stage/
+appimage/src/
+appimage/logs/
+__pycache__/
+*.pyc
