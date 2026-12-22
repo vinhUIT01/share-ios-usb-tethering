@@ -8,7 +8,17 @@ import tempfile
 import time
 from pathlib import Path
 
-APP = Path(os.environ["APPDIR"]) / "AppRun"
+APP = Path(os.environ["APPIMAGE"])
+
+
+def clean(root: Path) -> None:
+    # uruntime's extraction supervisor cleans asynchronously. Its zero-byte
+    # coordination lock persists by design, even with reuse disabled.
+    deadline = time.monotonic() + 15
+    while any(p.is_dir() for p in root.iterdir()) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not [p for p in root.iterdir() if p.is_dir()], list(root.iterdir())
+
 SUCCESS = "THÀNH CÔNG: iPhone nhận IP 10.42.0.26".encode()
 
 
@@ -21,7 +31,11 @@ def run(locale: str | None) -> None:
                PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        env.update(SCREENDIR=tmp, XDG_RUNTIME_DIR=tmp)
+        env.update(SCREENDIR=tmp, XDG_RUNTIME_DIR=tmp, REUSE_CHECK_DELAY="0", TMPDIR=tmp)
+        env.pop("APPDIR", None)
+        env.pop("APPIMAGE", None)
+        if Path("/dev/fuse").exists():
+            env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
         log = root / "bytes"
         # A private socket directory isolates the session and ignores user settings.
         server = subprocess.Popen([
@@ -54,7 +68,7 @@ def run(locale: str | None) -> None:
                 assert sample in raw, raw[-600:]
             for stream in (raw, data):
                 assert "\ufffd" not in stream.decode("utf-8")
-            assert not list(root.glob("ios-tether-*"))
+            clean(root)
             print(f"screen -U LANG={locale!r}: UTF-8 OK, raw={len(raw)}, display={len(data)}")
         finally:
             if server.poll() is None:
@@ -70,12 +84,13 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, IOS_TETHER_DRY_RUN="1", XDG_RUNTIME_DIR=tmp,
                        LC_ALL="C", PYTHONIOENCODING="ascii", PYTHONUTF8="0")
-            env.pop("DISPLAY", None)
+            for key in ("DISPLAY", "APPDIR", "APPIMAGE"):
+                env.pop(key, None)
+            env.update(APPIMAGE_EXTRACT_AND_RUN="1", TMPDIR=tmp, REUSE_CHECK_DELAY="0")
             args = [APP, "--cli", "--uplink", "test0", "--no-tailscale"]
             if ascii_only:
                 args.append("--ascii")
-            with subprocess.Popen(args,
-                                  env=env, stdout=subprocess.PIPE) as proc:
+            with subprocess.Popen(args, env=env, stdout=subprocess.PIPE) as proc:
                 try:
                     assert proc.stdout
                     target = b"THANH CONG: iPhone nhan IP" if ascii_only else SUCCESS
@@ -92,5 +107,5 @@ if __name__ == "__main__":
                 finally:
                     if proc.poll() is None:
                         proc.terminate()
-            assert not list(Path(tmp).glob("ios-tether-*"))
+            clean(Path(tmp))
             print(f"Foreground CLI SIGTERM OK, ascii={ascii_only}")

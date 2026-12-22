@@ -66,6 +66,28 @@ For a legacy terminal, run
 No API keys or passwords are needed. Local overrides go in `.env`
 (gitignored, see `.env.example`); CI secrets belong in GitHub Secrets.
 
+## AnyLinux packaging and compatibility
+
+The static uruntime launcher tries FUSE, can retry a mount in a user
+namespace when possible, and extracts automatically when mounting fails.
+Use an executable, writable `TMPDIR`. To force extraction (also useful
+if a user namespace interferes with polkit), run
+`./Share-iPhone-x86_64.AppImage --appimage-extract-and-run --cli`.
+The runtime removes the payload after exit and may retain an empty
+coordination lock file.
+
+DwarFS contains sharun, static dash, a private glibc 2.35 loader for
+Python, Tk and dnsmasq, and the USB backend. Starting the frontend and
+reading `--help` do not require a host Python, glibc or /bin/sh.
+The desktop needs an X11 display or XWayland. Use `--cli` over SSH.
+
+**Actual tethering still needs a compatible host.** On the USB side we
+use the system loader, libudev, OpenSSL 3 and their dependencies. Use a
+glibc Linux host such as Ubuntu 22.04 or Debian 12 with cdc_ncm, systemd,
+udev, iproute2, iptables, sysctl and pkexec (or sudo for the CLI).
+NetworkManager and Tailscale are optional. A musl or old-glibc launch
+test only covers the frontend. See [packaging decisions](appimage/ANYLINUX.md).
+
 ## Build and verify
 
 Use a clean x86-64 Ubuntu 22.04 checkout with Python 3.12, GCC/G++ and
@@ -78,8 +100,7 @@ cd appimage && sha256sum -c Share-iPhone-x86_64.AppImage.sha256
 ```
 
 Bootstrap checks the downloaded source and tool archives against
-`appimage/sources.sha256`. If a continuous AppImage tool changes, review
-the upstream release before updating its checksum. The scripts never
+`appimage/sources.sha256`. Review upstream releases before changing any checksum. The scripts never
 install drivers. For Python-only edits rerun `./appimage/package.sh`
 then `./appimage/verify.sh`. Tests use a private screen socket directory,
 Xvfb, the extracted Python and simulated networking.

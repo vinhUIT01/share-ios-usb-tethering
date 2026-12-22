@@ -9,12 +9,12 @@ export APPIMAGE="$PWD/$image"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 (cd "$work" && "$APPIMAGE" --appimage-extract >/dev/null)
-export APPDIR="$work/squashfs-root" PYTHONDONTWRITEBYTECODE=1
+export APPDIR="$work/AppDir" PYTHONDONTWRITEBYTECODE=1
 py="$APPDIR/usr/python/bin/python3"
 ruff check app tests make-icon.py
 mypy --strict app
 bandit -r app -ll
-shellcheck -S warning ./*.sh ../share-iphone.sh "$APPDIR/AppRun"
+shellcheck -S warning ./*.sh ../share-iphone.sh "$APPDIR/AppRun.sh"
 python3 tests/audit.py
 "$py" -c 'import tkinter, tkinter.ttk, ssl, json, subprocess, queue; print("Tk", tkinter.TkVersion)'
 "$APPDIR/usr/backend/bin/usbmuxd" --help >/dev/null

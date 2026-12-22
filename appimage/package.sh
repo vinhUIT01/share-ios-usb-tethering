@@ -5,6 +5,8 @@ cd "$(dirname "$0")"
 ROOT="$PWD"
 APPDIR="$ROOT/AppDir"
 OUT="$ROOT/Share-iPhone-x86_64.AppImage"
+tools="$ROOT/buildtools/downloads"
+(cd "$tools" && sha256sum -c "$ROOT/sources.sha256")
 PATCHELF="$ROOT/buildtools/root/usr/bin/patchelf"
 [ -x "$PATCHELF" ] || PATCHELF="$(command -v patchelf)"
 
@@ -60,6 +62,26 @@ find "$PY" -name '*.a' -delete
 # its relocatable ELF layout ("no version information available", symbol
 # lookup error). Verified live 2026-12-12.
 
+# Isolate the bundled loader from usbmuxd, which must use host libudev.
+# Keep the real Python ELF byte-identical. Only the entry points use sharun.
+docs="$APPDIR/usr/share/doc/share-iphone"
+dpkg-deb -x "$tools/libc.deb" "$ROOT/buildtools/glibc"
+cp "$ROOT"/buildtools/glibc/lib/x86_64-linux-gnu/{ld-linux-x86-64.so.2,libc.so.6,libdl.so.2,libpthread.so.0,libutil.so.1,librt.so.1,libm.so.6} "$PY/lib/"
+cp "$ROOT/buildtools/glibc/usr/share/doc/libc6/copyright" "$docs/glibc-copyright"
+cp "$tools"/*-LICENSE "$docs/"
+tar -xf "$tools/helper.tar" -C "$APPDIR" sharun dash dash-COPYING
+mv "$APPDIR/dash-COPYING" "$docs/"
+mv "$APPDIR/sharun" "$APPDIR/AppRun"
+mkdir "$PY/.bin"
+mv "$PY/bin/python3.12" "$PY/.bin/python3"
+unlink "$PY/bin/python3"
+cp "$APPDIR/AppRun" "$PY/bin/python3"
+ln -s python3 "$PY/bin/python3.12"
+printf '+\n' > "$PY/lib/lib.path"
+mv "$APPDIR/usr/backend/bin/dnsmasq" "$PY/.bin/dnsmasq"
+cp "$APPDIR/AppRun" "$PY/bin/dnsmasq"
+ln -s ../../python/bin/dnsmasq "$APPDIR/usr/backend/bin/dnsmasq"
+
 # --- app code ---
 cp "$ROOT/app/app.py" "$ROOT/app/helper.py" "$APPDIR/usr/share/ios-tether/"
 
@@ -72,19 +94,19 @@ done
 cp "$ROOT/src/dnsmasq-2.91/COPYING" "$APPDIR/usr/share/doc/share-iphone/dnsmasq-COPYING" 2>/dev/null || true
 {
   cat "$ROOT/logs/versions.txt"
+  echo "uruntime 0.8.5 DwarFS, AnyLinux sharun 3.12.1, glibc 2.35-0ubuntu3.19"
   echo "dnsmasq 2.91 (Debian upstream tarball, minimal COPTS)"
   echo "python-build-standalone cpython-3.12.12+20251209 install_only_stripped"
 } > "$APPDIR/usr/share/doc/share-iphone/VERSIONS.txt"
 
 # --- AppRun / desktop / icon ---
-cat > "$APPDIR/AppRun" <<'EOF'
+cat > "$APPDIR/AppRun.sh" <<'EOF'
 #!/bin/sh
 set -eu
-APPDIR="$(dirname "$(readlink -f "$0")")"
-export APPDIR
+export APPDIR="${APPDIR:-$SHARUN_DIR}"
 exec "$APPDIR/usr/python/bin/python3" "$APPDIR/usr/share/ios-tether/app.py" "$@"
 EOF
-chmod +x "$APPDIR/AppRun"
+chmod +x "$APPDIR"/{AppRun,AppRun.sh,dash} "$PY/bin/"{python3,dnsmasq}
 cat > "$APPDIR/share-iphone.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
@@ -107,8 +129,11 @@ PYTHONDONTWRITEBYTECODE=1 "$PY/bin/python3" -c "import tkinter, tkinter.ttk, ssl
 "$APPDIR/usr/backend/bin/dnsmasq" --version >/dev/null
 echo "self-check OK"
 echo "AppDir size: $(du -sh "$APPDIR" | cut -f1)"
-ARCH=x86_64 "$ROOT/buildtools/squashfs-root/AppRun" \
-  --runtime-file "$ROOT/buildtools/downloads/runtime" --no-appstream "$APPDIR" "$OUT"
+# The full runtime supplies mkdwarfs. Only its static lite sibling ships.
+"$tools/uruntime-appimage-dwarfs-x86_64" --appimage-mkdwarfs \
+  --header "$tools/uruntime-lite" --set-owner 0 --set-group 0 --set-time 0 \
+  --no-history --no-create-timestamp -l 7 -C lzma:level=6 -S 23 \
+  -f -i "$APPDIR" -o "$OUT"
 chmod +x "$OUT"
 ls -lh "$OUT"
 sha256sum "$(basename "$OUT")" | tee "$OUT.sha256"
