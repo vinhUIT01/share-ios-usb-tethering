@@ -2,9 +2,17 @@
 
 ## Resume here
 
-The six stacked PRs are open for Muse. Reviewed the v3.6 baseline (`698712a`) and incorporated the handoff amendment (`b710275`) in #3. Both push and pull-request runs passed for all six chunks, including [the first #6 build](https://github.com/vinhUIT01/share-ios-usb-tethering/actions/runs/50968006365). The final #6 follow-up tightens ELF verification without changing the payload.
+Seven stacked PRs are ready for Muse. Reviewed the v3.6 baseline (`698712a`) and incorporated the handoff amendment (`b710275`) in #3. The tip is [#7](https://github.com/vinhUIT01/share-ios-usb-tethering/pull/7) on `codex/restore-host`, based on `codex/session-checks` (#6).
 
-**Next for Muse** — check the two latest runs on `codex/session-checks` (#6, based on `codex/window`). Download the image and checksum together from the same Actions artifact and run `sha256sum -c Share-iPhone-x86_64.AppImage.sha256`. Each build has its own digest. The [hardware checklist](appimage/TEST-REPORT.md) remains open. Review and merge #1 → #2 → #3 → #4 → #5 → #6 in order, retargeting each next PR to main once its predecessor lands. Preserve commit ancestry for the stack. Recheck CI on main. No signing, credentials or hardware required for dry-run tests.
+**Resume with Muse review and Morton’s [hardware checklist](appimage/TEST-REPORT.md#checklist-nghiệm-thu-trên-máy-thật).** The stack has not been merged. Review and merge #1 → #2 → #3 → #4 → #5 → #6 → #7 in order once checks pass. Retarget each next PR to main once its predecessor lands and preserve commit ancestry. Recheck CI on main.
+
+Both push and pull-request Actions passed for all seven chunks. The [push](https://github.com/vinhUIT01/share-ios-usb-tethering/actions/runs/51015785462) and [PR](https://github.com/vinhUIT01/share-ios-usb-tethering/actions/runs/51015835979) checks at `f098158` include all 33 tests, leak checks, the real screen session, and no-FUSE launch tests. This status update only changes documentation.
+
+## Verified Actions build for the hardware test
+
+Use the [image and checksum ZIP](https://github.com/vinhUIT01/share-ios-usb-tethering/actions/runs/51015835979/artifacts/17529157747) from the [#7 pull request run](https://github.com/vinhUIT01/share-ios-usb-tethering/actions/runs/51015835979) at `f098158`. After extracting the ZIP, run `sha256sum -c Share-iPhone-x86_64.AppImage.sha256` and `chmod +x Share-iPhone-x86_64.AppImage`. This image is 16,431,361 bytes. Its SHA256 is `c2d882d143ce9b76918c60b4e5337e35a44cbb35676c58eff64c9228853ac1a6`. Other builds can have different digests. Always use the matching checksum.
+
+Downloaded the Actions artifact and verified both the archive digest and the image checksum. Confirmed that all three Python sources match the checkout. Rechecked the static launchers, 41 extracted ELFs (GLIBC ceiling 2.35), host libudev, GNU screen bytes in all three locales, SIGTERM, and the full GUI dry run on a second system without /dev/fuse. The image extracted automatically, reached a simulated lease, displayed Vietnamese in Debug log, restarted, stopped and removed its temporary directories on close. CI also started the frontend with `--help` on Alpine and Debian bullseye. [Compatibility limits](appimage/ANYLINUX.md) still apply to actual USB use.
 
 ## Design and review order
 
@@ -14,6 +22,7 @@ The six stacked PRs are open for Muse. Reviewed the v3.6 baseline (`698712a`) an
 4. **Lifecycle and networking.** Serialize cancellation, restart, EOF and shutdown. Join monitors and reap children before releasing the stage. Keep one helper across Kill. Test failed starts, stale leases, optional NM, occupied subnets and restoration. Remove the dormant authorized writer. Keep physical replug guidance after three seconds. Keep mode 3 in the root helper, usbmuxd -f -v without privilege drop, dynamic resolved sysfs detection, snapshot ownership, systemd/udev restore, DHCP-only root dnsmasq, custom chain jumps, both uplinks and forwarding/Tailscale snapshots. Extract one pattern at a time before pkexec and never copy from live FUSE.
 5. **Window and debug log.** One compact connection view with four status values, a short next action, uplink and Tailscale options, Start/Restart/Kill. Separate debug view with read-only fixed-width text, autoscroll, Copy Log and a 2,000-line bound. Surface both child streams and filter libusb debug. Verify actual state transitions, keyboard use and cleanup under Xvfb. Update README, measured test report and hardware checklist.
 6. **Additional lifecycle verification.** Exercise the real staged Python and backend with no inherited loader or AppImage variables and a different working directory. Prove Ctrl+C during staging cannot start an elevated helper afterwards, explicitly test the three-second replug prompt, and handle disappearing devices and malformed sysfs paths.
+7. **Host restore.** Snapshot service and socket activation independently. Stop the socket before touching its pathname, and start it before the service during restoration. Query NetworkManager device state before writing the temporary unmanaged configuration. Preserve pre-existing unmanaged devices and exercise rollback with an absent socket, failed socket stop and failed NAT setup.
 
 ## Toolkit decision
 
@@ -41,6 +50,8 @@ Run ruff, strict mypy, Bandit (no medium/high), ShellCheck warning, all unit tes
 6. Session checks • all 30 tests and the full local gate passed. Includes SIGINT during staging, a minimal PATH and LANG=C from /, cancellation while waiting, late replug prompts, multiple USB devices, and sustained unplug detection. tmux 3.5a also showed the correct UTF-8 dry-run lease and cleaned up on Ctrl+C. Final client and helper RSS was 59,188 → 59,196 KiB. GUI 38,384 → 38,388 KiB, FD 10 → 10, threads 3 → 3, 50k log flood flat after 10k. 16,418,445 bytes, 41 ELF files, GLIBC 2.35, local SHA256 `a68af77df2a93be2af0ef930fe89b13a2177a901ca2a24e52f5553dc6fa25af5`. The CI build has its own checksum.
 
 **ELF verification follow-up in #6** — Jammy readelf 2.38 misinterprets the three sectionless sharun copies and exits zero with diagnostics. Reproduced locally. The audit now checks their load segments plus dash and uruntime with objdump, rejecting any interpreter or dynamic section. All other ELFs go through readelf with stderr checked. Verified on both Jammy and Debian binutils. Also ran the complete image under Xvfb without FUSE, opening Debug log during simulated sharing, restarting, stopping and closing.
+
+7. Host restore • 33 tests passed. Distinguish the active service from the optional socket and restore only the device management overrides we made. Tested partial start failure, mixed NM states, and full packaged GUI without FUSE. Combined client/helper RSS 58,920 → 58,944 KiB. GUI RSS 39,444 → 39,448 KiB, FD 10 → 10, threads 3 → 3. The last 40k of 50k log entries added 0 KiB RSS. 16,417,305 bytes, 41 ELF files, GLIBC max 2.35, local SHA256 `3e9ae4d5a3e5676df3990e30c3f576e91779f92b8f910380d4014b9c0cd0e813`.
 
 ## Reproduce
 
