@@ -6,6 +6,27 @@ from pathlib import Path
 
 root = Path(os.environ["APPDIR"])
 backend = root / "usr/backend"
+
+
+def inspect(tool: str, option: str, path: Path) -> bytes:
+    result = subprocess.run([tool, option, path], capture_output=True, check=True,
+                            env={**os.environ, "LC_ALL": "C"})
+    # Binutils can report malformed ELF metadata and still return zero.
+    assert not result.stderr, (path, result.stderr)
+    return result.stdout
+
+
+# Jammy's readelf 2.38 mistakes program headers for sections in sharun,
+# which has no section table. Check the actual load requirements instead.
+launchers = {root / name for name in (
+    "AppRun", "dash", "usr/python/bin/python3", "usr/python/bin/dnsmasq",
+)}
+for launcher in [Path(os.environ["APPIMAGE"]), *launchers]:
+    headers = inspect("objdump", "-p", launcher)
+    assert re.search(rb"^\s*LOAD\s", headers, re.M), launcher
+    assert not re.search(rb"^\s*(INTERP|DYNAMIC|NEEDED)\s", headers, re.M), launcher
+print("Checked static launchers including uruntime, sharun and dash")
+
 versions = set()
 count = 0
 for path in root.rglob("*"):
@@ -19,7 +40,9 @@ for path in root.rglob("*"):
         if f.read(4) != b"\x7fELF":
             continue
     count += 1
-    info = subprocess.check_output(["readelf", "-WdV", path])
+    if path in launchers:
+        continue
+    info = inspect("readelf", "-WdV", path)
     for version in re.findall(rb"GLIBC_([0-9.]+)", info):
         number = tuple(map(int, version.split(b".")))
         assert number <= (2, 35), (path, number)
