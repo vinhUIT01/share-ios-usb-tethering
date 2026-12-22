@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+import unicodedata
 from pathlib import Path
 from tkinter import font as tkfont
 from tkinter import ttk
@@ -202,7 +203,7 @@ class HelperClient:
             proc = subprocess.run(
                 [str(appimage), "--appimage-extract", pattern],
                 cwd=work, env=env, stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE, text=True, timeout=120, check=False,
+                stderr=subprocess.PIPE, encoding="utf-8", errors="replace", timeout=120, check=False,
             )
             if proc.returncode != 0:
                 raise RuntimeError(
@@ -295,7 +296,7 @@ class HelperClient:
             [str(stage / "backend/bin/dnsmasq"), "--version"],
         ):
             proc = subprocess.run(
-                argv, capture_output=True, text=True, timeout=30, check=False,
+                argv, capture_output=True, encoding="utf-8", errors="replace", timeout=30, check=False,
             )
             if proc.returncode != 0:
                 raise RuntimeError(
@@ -305,7 +306,7 @@ class HelperClient:
         py = stage / "python/bin/python3"
         if py.exists():
             proc = subprocess.run(
-                [str(py), "--version"], capture_output=True, text=True,
+                [str(py), "--version"], capture_output=True, encoding="utf-8", errors="replace",
                 timeout=30, check=False,
             )
             if proc.returncode != 0:
@@ -339,7 +340,7 @@ class HelperClient:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            text=True,
+            encoding="utf-8", errors="replace",
             bufsize=1,
         )
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
@@ -566,13 +567,20 @@ class App(tk.Tk):
         self.log_text.configure(state="disabled")
 
 
-def run_cli(uplink: str, tailscale: bool, dry_run: bool) -> int:
+def _ascii_text(text: str) -> str:
+    # Vietnamese Đ/đ do not decompose under Unicode normalization.
+    text = text.translate(str.maketrans({"Đ": "D", "đ": "d", "—": "-", "→": "->"}))
+    text = "".join(ch for ch in unicodedata.normalize("NFD", text)
+                   if not unicodedata.combining(ch))
+    return text.encode("ascii", "replace").decode("ascii")
+
+
+def run_cli(uplink: str, tailscale: bool, dry_run: bool, ascii_only: bool = False) -> int:
     """Headless foreground mode: start sharing, Ctrl+C stops + cleans up."""
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
-        except (AttributeError, ValueError):
-            pass
+    def output(text: str, *, error: bool = False) -> None:
+        print(_ascii_text(text) if ascii_only else text,
+              file=sys.stderr if error else sys.stdout, flush=True)
+
     events: queue.Queue[dict[str, Any]] = queue.Queue()
     client = HelperClient(events, dry_run=dry_run)
     client.stage_async()
@@ -584,29 +592,28 @@ def run_cli(uplink: str, tailscale: bool, dry_run: bool) -> int:
     rc = 0
     try:
         client.send({"cmd": "start", "uplink": uplink, "tailscale": tailscale})
-        print("Đang share. Ctrl+C để dừng và dọn dẹp.", flush=True)
+        output("Đang share. Ctrl+C để dừng và dọn dẹp.")
         while True:
             obj = events.get()
             event = obj.get("event")
             if event == "log":
-                print(str(obj.get("msg", "")), flush=True)
+                output(str(obj.get("msg", "")))
             elif event == "state":
-                print(
+                output(
                     f"[state] {obj.get('state')} iface={obj.get('iface')} "
                     f"client_ip={obj.get('client_ip')} uplink={obj.get('uplink')}",
-                    flush=True,
                 )
                 if obj.get("state") == "ERROR":
                     rc = 1
                     break
             elif event == "helper_exit":
-                print(f"Helper đã thoát (rc={obj.get('rc')}).", flush=True)
+                output(f"Helper đã thoát (rc={obj.get('rc')}).")
                 rc = 1
                 break
     except KeyboardInterrupt:
-        print("\nĐang dừng, dọn dẹp...", flush=True)
+        output("\nĐang dừng, dọn dẹp...")
     except (OSError, RuntimeError) as exc:
-        print(f"Lỗi: {exc}", file=sys.stderr, flush=True)
+        output(f"Lỗi: {exc}", error=True)
         rc = 1
     finally:
         client.shutdown()
@@ -614,6 +621,12 @@ def run_cli(uplink: str, tailscale: bool, dry_run: bool) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Configure before argparse prints translated help or errors. TERM describes
+    # capabilities, not the character encoding of an existing screen window.
+    for stream in (sys.stdout, sys.stderr):
+        configure = getattr(stream, "reconfigure", None)
+        if configure:
+            configure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(
         prog="Share-iPhone",
         description="Share internet qua USB cho iPhone (GUI mặc định, --cli headless)",
@@ -624,10 +637,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="interface uplink cho --cli (mặc định auto)")
     parser.add_argument("--no-tailscale", action="store_true",
                         help="không bật tailscale exit-node LAN access")
+    parser.add_argument("--ascii", action="store_true",
+                        help="chỉ in ASCII trong --cli cho terminal cũ")
     args = parser.parse_args(argv)
     dry_run = os.environ.get("IOS_TETHER_DRY_RUN") == "1"
     if args.cli:
-        return run_cli(args.uplink, not args.no_tailscale, dry_run)
+        return run_cli(args.uplink, not args.no_tailscale, dry_run, args.ascii)
     app = App(dry_run=dry_run)
     app.mainloop()
     return 0

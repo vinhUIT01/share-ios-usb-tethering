@@ -2,7 +2,7 @@
 
 ## Resume here
 
-Base `698712a` (v3.6). Read the handoff, README, test report, Neon decisions and manual baseline. Reviewed the code. Chunk 1 on `codex/plan-build` ready for PR against main. Next branch `codex/cli-utf8` from this branch. Make the Python boundaries explicit and document the screen reproduction. Muse reviews and merges each PR in stack order after checks pass. No signing, credentials or hardware required for dry-run tests.
+Base `698712a` (v3.6). Read the handoff, README, test report, Neon decisions and manual baseline. Reviewed the code. PR #1 carries the plan, build and Actions workflow. Chunk 2 on `codex/cli-utf8` verified locally, ready for stacked PR against `codex/plan-build`. Resume on `codex/stability` from `codex/cli-utf8`. Start with the concurrent cleanup and broken-pipe paths in helper.py. Muse reviews and merges each PR in stack order after checks pass. No signing, credentials or hardware required for dry-run tests.
 
 ## Design and review order
 
@@ -25,3 +25,5 @@ Run ruff, strict mypy, Bandit (no medium/high), ShellCheck warning, all unit tes
 ## Local verification ledger
 
 1. Build and design • `appimage/verify.sh` passed including all 13 tests, GUI, CLI, screen, static checks and extracted self-check. Cycles 5 → 20 combined client/helper RSS 54,956 → 54,992 KiB, FD 10 → 10, threads 3 → 3. Image 17,263,096 bytes, SHA256 `f190be20daf9c0cca74bacabcf965430a13bd4cc79cc5db260d1a0375eee0735`, 15 ELF files, GLIBC 2.34. Built with local Ubuntu 22.04 sysroot. No USB bus available. A C-locale screen without -U corrupted a UTF-8 probe on reattachment despite an intact raw log. With -U the real dry-run CLI passed both raw-log and attached PTY assertions for all three locales.
+
+2. CLI • updated encoding, ASCII output and invocation notes. All 16 tests and full local gate passed. Cycle RSS 55,004 → 55,052 KiB, FD 10 → 10, threads 3 → 3. All three UTF-8 screen cases matched the raw bytes and displayed text. Foreground ASCII and UTF-8 SIGTERM checks passed. Image 17,263,096 bytes, GLIBC 2.34, SHA256 `1782b83228e305d726c760896cceb9515dc753048397eb3eef455acca6a29e0e`.
