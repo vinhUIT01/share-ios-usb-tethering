@@ -66,18 +66,31 @@ if __name__ == "__main__":
     for lang in ("C.UTF-8", "C", None):
         run(lang)
     # Also exercise the foreground CLI without a multiplexer.
-    with tempfile.TemporaryDirectory() as tmp:
-        env = dict(os.environ, IOS_TETHER_DRY_RUN="1", XDG_RUNTIME_DIR=tmp)
-        env.pop("DISPLAY", None)
-        with subprocess.Popen([APP, "--cli", "--uplink", "test0", "--no-tailscale"],
-                              env=env, stdout=subprocess.PIPE) as proc:
-            try:
-                assert proc.stdout
-                assert any(SUCCESS in line for line in proc.stdout)
-                proc.send_signal(signal.SIGTERM)
-                assert proc.wait(15) == 0
-            finally:
-                if proc.poll() is None:
-                    proc.terminate()
-        assert not list(Path(tmp).glob("ios-tether-*"))
-        print("Foreground CLI SIGTERM OK")
+    for ascii_only in (True, False):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, IOS_TETHER_DRY_RUN="1", XDG_RUNTIME_DIR=tmp,
+                       LC_ALL="C", PYTHONIOENCODING="ascii", PYTHONUTF8="0")
+            env.pop("DISPLAY", None)
+            args = [APP, "--cli", "--uplink", "test0", "--no-tailscale"]
+            if ascii_only:
+                args.append("--ascii")
+            with subprocess.Popen(args,
+                                  env=env, stdout=subprocess.PIPE) as proc:
+                try:
+                    assert proc.stdout
+                    target = b"THANH CONG: iPhone nhan IP" if ascii_only else SUCCESS
+                    output = bytearray()
+                    for line in proc.stdout:
+                        output.extend(line)
+                        if target in line:
+                            break
+                    assert target in output and b"uplink=test0" in output, bytes(output)
+                    proc.send_signal(signal.SIGTERM)
+                    assert proc.wait(15) == 0
+                    output.extend(proc.stdout.read())
+                    output.decode("ascii" if ascii_only else "utf-8")
+                finally:
+                    if proc.poll() is None:
+                        proc.terminate()
+            assert not list(Path(tmp).glob("ios-tether-*"))
+            print(f"Foreground CLI SIGTERM OK, ascii={ascii_only}")

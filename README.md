@@ -24,6 +24,35 @@ Plug in the unlocked iPhone; if it was plugged in before Start and the
 log asks, unplug/replug once while waiting (mode switch needs a fresh
 enumeration). The subnet auto-rotates within 10.42–10.49.0.0/24 if taken.
 
+## Vietnamese over SSH and GNU screen
+
+Use a UTF-8 terminal with Vietnamese glyphs (for example DejaVu Sans Mono).
+On the server, start a **new** screen session. The C.UTF-8 locale is
+available on Debian 12 and Ubuntu 22.04. Check with `locale charmap`.
+
+```bash
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
+screen -U -S iphone
+# Inside screen, run the foreground CLI
+sudo ./Share-iPhone-x86_64.AppImage --cli
+```
+
+Detach with Ctrl+A then D. Reattach from a UTF-8 terminal with
+`LC_ALL=C.UTF-8 screen -U -r iphone`. Stop sharing with Ctrl+C inside
+the session. For new windows you can set `defutf8 on` in `~/.screenrc`.
+If a configuration explicitly disables UTF-8, use
+`screen -c /dev/null -U -S iphone` for a clean session. Reattaching
+cannot recover text already decoded incorrectly in an old window.
+
+The CLI prints UTF-8 even in the C locale. The helper uses UTF-8 pipes
+and JSON escapes, and command output is decoded as UTF-8. GNU screen
+also needs UTF-8 at both the window and display ends. A raw screen log
+can be intact while the attached display shows mojibake. Changing
+`TERM` alone only describes terminal capabilities. If accents are
+missing despite correct bytes, check the font on the SSH client.
+For a legacy terminal, run
+`sudo ./Share-iPhone-x86_64.AppImage --cli --ascii` for unaccented logs.
+
 ## Layout
 
 - `appimage/app/app.py` — Tkinter GUI + `--cli` headless mode

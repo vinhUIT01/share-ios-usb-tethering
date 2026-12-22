@@ -78,7 +78,8 @@ class Runner:
             return subprocess.CompletedProcess(argv, 0, stdout=self._fake_stdout(argv), stderr="")
         try:
             return subprocess.run(
-                argv, capture_output=True, text=True, timeout=timeout, env=env, check=False
+                argv, capture_output=True, encoding="utf-8", errors="replace",
+                timeout=timeout, env=env, check=False
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             self.log(f"Lệnh lỗi {argv[0]}: {exc}")
@@ -806,6 +807,11 @@ class _StartAborted(Exception):
 
 
 def main(argv: list[str] | None = None) -> int:
+    # pkexec may clear LC_* and PYTHON* even when the client uses UTF-8.
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        configure = getattr(stream, "reconfigure", None)
+        if configure:
+            configure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="iOS tether root helper")
     parser.add_argument("--backend", required=True, help="backend dir with bin/usbmuxd, bin/dnsmasq")
     parser.add_argument("--runtime", required=True, help="writable runtime dir (0700)")
