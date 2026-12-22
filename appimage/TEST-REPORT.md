@@ -8,20 +8,20 @@ hay thao tác ghi `authorized` trong các bản thử trước đây.
 
 ### Kết quả cục bộ
 
-- AppImage DwarFS 16.418.445 byte. SHA256
-  `a68af77df2a93be2af0ef930fe89b13a2177a901ca2a24e52f5553dc6fa25af5`.
+- AppImage DwarFS 16.417.305 byte. SHA256
+  `3e9ae4d5a3e5676df3990e30c3f576e91779f92b8f910380d4014b9c0cd0e813`.
   Dùng tệp .sha256 đi kèm cho từng bản build trên Actions.
 - Self-check trước đóng gói và sau giải nén đều đạt. Đã kiểm tra 41
   ELF, GLIBC cao nhất 2.35, RUNPATH và libudev từ host. Python, Tk và
   glibc riêng được xác nhận qua /proc/self/maps. Không strip Python.
 - Ruff, mypy strict trên 12 tệp Python, ShellCheck mức warning đều đạt.
-  Bandit trên ứng dụng có 0 Medium, 0 High. 30 unit/integration test đạt.
+  Bandit trên ứng dụng có 0 Medium, 0 High. 33 unit/integration test đạt.
 - GUI chạy bằng Python và mã trong gói dưới Xvfb. 20 vòng Start →
   RUNNING → Restart → Kill, một helper. Từ vòng 5 đến vòng 20 RSS GUI
-  38.384 → 38.388 KiB, FD 10 → 10, luồng 3 → 3. Bài đo riêng cho
-  client và helper cộng lại 59.188 → 59.196 KiB, FD 10 → 10, luồng 3 → 3.
+  39.444 → 39.448 KiB, FD 10 → 10, luồng 3 → 3. Bài đo riêng cho
+  client và helper cộng lại 58.920 → 58.944 KiB, FD 10 → 10, luồng 3 → 3.
 - Đẩy 50.000 dòng vào khung Debug log, RSS ở 10.000 và 50.000 dòng
-  đều 38.652 KiB. Copy Log khớp đúng 2.000 dòng cuối. Đã thử tắt cuộn,
+  đều 39.712 KiB. Copy Log khớp đúng 2.000 dòng cuối. Đã thử tắt cuộn,
   chọn uplink, bật Tailscale, Escape, Kill và đóng cửa sổ. SIGKILL GUI
   khi RUNNING khiến helper thoát qua EOF với mã 0, xóa stage và được thu hồi.
 - Tk cũ không có Xft nên một số chữ tiếng Việt trong ảnh chụp Xvfb
@@ -37,7 +37,6 @@ hay thao tác ghi `authorized` trong các bản thử trước đây.
   cả log và PTY chứa đúng “THÀNH CÔNG: iPhone nhận IP 10.42.0.26”
   trong ba trường hợp C.UTF-8, C và không đặt locale. Đã tắt cơ chế
   tự chuyển locale và UTF-8 của Python trong bài thử.
-
 - Thử riêng tmux 3.5a với AppImage thật, không có DISPLAY. Đọc đúng
   thông báo DHCP mô phỏng có dấu và không còn thư mục tạm sau Ctrl+C.
 - Đã chạy Python, dnsmasq và usbmuxd từ stage 0700, thư mục làm việc
@@ -46,11 +45,18 @@ hay thao tác ghi `authorized` trong các bản thử trước đây.
   đến muộn, nhắc cắm lại sau 3 giây và báo mất USB sau ba lần kiểm tra.
   Đây là kiểm thử môi trường tối giản và sysfs giả. Chưa chạy pkexec thật.
 
+- Đã mô phỏng trường hợp máy không có usbmuxd.socket, dừng socket lỗi,
+  và lỗi NAT sau khi đã dừng cả socket lẫn service. Kiểm tra thứ tự khôi
+  phục và tệp cấu hình NM trong thư mục tạm với một giao diện ban đầu
+  unmanaged. Đã chạy AppImage trực tiếp dưới Xvfb khi thiếu FUSE, mở
+  Debug log, Restart, Kill và đóng cửa sổ. Thư mục tạm được dọn sạch.
+
 ### Checklist nghiệm thu trên máy thật
 
 - [ ] So sánh trước/sau bằng iptables-save, ip addr, ip route, sysctl
   net.ipv4.ip_forward, trạng thái usbmuxd.service/socket, uid:gid của
-  /var/lib/lockdown, NM và tùy chọn Tailscale LAN. Không chia sẻ log thô
+  /var/lib/lockdown, trạng thái managed của từng giao diện NM và tùy chọn
+  Tailscale LAN. Không chia sẻ log thô
   có thông tin cá nhân.
 - [ ] Chạy GUI thường trên X11 và Wayland có XWayland. Thử đường FUSE,
   namespace nếu có và ép giải nén. Xác nhận pkexec hỏi một lần, helper

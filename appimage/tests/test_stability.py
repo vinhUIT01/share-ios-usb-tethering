@@ -74,6 +74,8 @@ class Session(unittest.TestCase):
         self.assertIn("sysctl -w net.ipv4.ip_forward=0", cmds)
         self.assertIn("iptables -t nat -X IOS_TETHER_NAT", cmds)
         self.assertIn("systemctl start usbmuxd.service", cmds)
+        self.assertLess(cmds.index("systemctl start usbmuxd.socket"),
+                        cmds.index("systemctl start usbmuxd.service"))
         self.assertFalse(self.h.snapshot.taken)
         self.assertIsNone(self.h.iface)
 
@@ -108,10 +110,62 @@ class Session(unittest.TestCase):
         self.h.dry_run = False
         self.h.iface = "fake"
         with patch.object(shutil, "which", return_value=None):
-            self.h._write_nm_conf()
-            self.h._nmcli("general", "reload")
+            self.h._unmanage_interfaces()
         self.assertFalse(self.h._nm_conf_written)
         self.assertFalse(self.h.runner.recorded)
+
+    def test_nm_only_restores_devices_it_changed(self) -> None:
+        self.h.iface, self.h.aux = "data", "aux"
+        # Exercise the file writes in a temporary directory. Runner stays fake.
+        self.h.dry_run = False
+        conf = self.root / "nm/conf.d/99-ios-tether.conf"
+        with (patch.object(helper, "NM_CONF", conf),
+              patch.object(shutil, "which", return_value="/usr/bin/nmcli"),
+              patch.object(self.h.runner, "_fake_stdout",
+                           side_effect=lambda args: "10 (không quản lý)" if args[-1] == "aux"
+                           else "30 (disconnected)")):
+            self.h._unmanage_interfaces()
+            self.assertIn("unmanaged-devices=interface-name:data;interface-name:aux", conf.read_text())
+            self.h.cleanup()
+            self.assertFalse(conf.exists())
+            self.h.cleanup()
+        commands = [" ".join(cmd) for cmd in self.h.runner.recorded]
+        self.assertEqual(commands, [
+            "nmcli -g GENERAL.STATE device show data", "nmcli -g GENERAL.STATE device show aux",
+            "nmcli general reload", "nmcli device set data managed no",
+            "nmcli general reload", "nmcli device set data managed yes",
+        ])
+
+    def test_failed_socket_stop_does_not_unlink_live_socket(self) -> None:
+        ok = self.h.runner.ok
+        with (patch.object(self.h.runner, "ok",
+                           side_effect=lambda args: args != ["systemctl", "stop", "usbmuxd.socket"]
+                           and ok(args)),
+              patch.object(self.h, "_remove_socket") as unlink,
+              patch.object(self.h, "_monitor_loop"),
+              patch.object(self.h, "_spawn_child") as spawn):
+            self.h._run_session("auto", False)
+        self.assertEqual(self.h.state, "ERROR")
+        unlink.assert_not_called()
+        spawn.assert_not_called()
+        cmds = [" ".join(cmd) for cmd in self.h.runner.recorded]
+        self.assertIn("systemctl unmask --runtime usbmuxd.service usbmuxd.socket", cmds)
+
+    def test_absent_socket_still_restores_service(self) -> None:
+        fake = self.h.runner._fake_stdout
+        ok = self.h.runner.ok
+        with (patch.object(self.h.runner, "_fake_stdout",
+                           side_effect=lambda args: "inactive" if args[-1] == "usbmuxd.socket"
+                           else fake(args)),
+              patch.object(self.h.runner, "ok",
+                           side_effect=lambda args: args != ["systemctl", "stop", "usbmuxd.socket"]
+                           and ok(args))):
+            self.h.take_snapshot()
+            self.h._do_start("auto", False)
+            self.h.cleanup()
+        cmds = [" ".join(cmd) for cmd in self.h.runner.recorded]
+        self.assertIn("systemctl start usbmuxd.service", cmds)
+        self.assertNotIn("systemctl start usbmuxd.socket", cmds)
 
     def test_children_stream_and_exit(self) -> None:
         self.h.dry_run = False

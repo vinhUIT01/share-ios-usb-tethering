@@ -61,6 +61,7 @@ def stdout_emit(obj: dict[str, Any]) -> None:
 class Snapshot:
     ip_forward: str | None = None
     usbmuxd_was_active: bool = False
+    socket_was_active: bool = False
     tailscale_allow_lan: bool | None = None
     lockdown_uid: int | None = None
     lockdown_gid: int | None = None
@@ -101,6 +102,8 @@ class Runner:
             return "0\n"
         if "is-active" in argv:
             return "active\n"
+        if "GENERAL.STATE" in argv:
+            return "30 (disconnected)\n"
         if "route" in argv:
             return "default via 192.168.1.1 dev wlp0s20f3 proto dhcp metric 600\n"
         if "tailscale" in argv[0] and "status" in argv:
@@ -246,6 +249,7 @@ class Helper:
         self._usbmuxd_started = False
         self._gateway_added = False
         self._nm_conf_written = False
+        self._nm_changed: list[str] = []
         self._chains_created = False
         self._subnet_base = 42
 
@@ -357,6 +361,10 @@ class Helper:
             self.runner.run(["systemctl", "is-active", "usbmuxd.service"]).stdout.strip()
             == "active"
         )
+        snap.socket_was_active = (
+            self.runner.run(["systemctl", "is-active", "usbmuxd.socket"]).stdout.strip()
+            == "active"
+        )
         prefs = ""
         if self.dry_run or shutil.which("tailscale"):
             prefs = self.runner.run(["tailscale", "debug", "prefs"]).stdout
@@ -430,7 +438,9 @@ class Helper:
         if not r.ok(["systemctl", "mask", "--runtime", "usbmuxd.service", "usbmuxd.socket"]):
             raise _StartAborted("Không thể mask usbmuxd hệ thống.")
         # The socket unit is absent on some hosts. Check the service separately.
-        r.run(["systemctl", "stop", "usbmuxd.socket"])
+        socket_stopped = r.ok(["systemctl", "stop", "usbmuxd.socket"])
+        if not socket_stopped and self.snapshot.socket_was_active:
+            raise _StartAborted("Không thể dừng usbmuxd.socket hệ thống.")
         stopped = r.ok(["systemctl", "stop", "usbmuxd.service"])
         if not stopped and self.snapshot.usbmuxd_was_active:
             raise _StartAborted("Không thể dừng usbmuxd hệ thống.")
@@ -470,11 +480,7 @@ class Helper:
         iface = self.iface
 
         # 4. Keep NetworkManager away from both interfaces.
-        self._write_nm_conf()
-        self._nmcli("general", "reload")
-        self._nmcli("device", "set", iface, "managed", "no")
-        if self.aux:
-            self._nmcli("device", "set", self.aux, "managed", "no")
+        self._unmanage_interfaces()
 
         # 5. Gateway address (auto-rotate subnet if 10.42.0.0/24 taken).
         if not self.dry_run:
@@ -595,20 +601,31 @@ class Helper:
         exclude = {"tailscale0", self.iface or "", self.aux or ""}
         return parse_default_uplink(out, exclude)
 
-    def _nmcli(self, *args: str) -> None:
-        # Headless Debian may have no NetworkManager at all: optional.
-        if not self.dry_run and shutil.which("nmcli") is None:
+    def _unmanage_interfaces(self) -> None:
+        if not self.iface:
             return
-        self.runner.run(["nmcli", *args])
-
-    def _write_nm_conf(self) -> None:
         if not self.dry_run and shutil.which("nmcli") is None:
             self.log("Không có NetworkManager (nmcli), bỏ qua bước NM.")
             return
-        if self.dry_run or not self.iface:
+        names = [self.iface] + ([self.aux] if self.aux else [])
+        # Query before reload. NM_DEVICE_STATE_UNMANAGED = 10 in every locale.
+        # Avoid overriding a user's unmanaged policy on either USB function.
+        change = []
+        for name in names:
+            result = self.runner.run(["nmcli", "-g", "GENERAL.STATE", "device", "show", name])
+            state = result.stdout.strip().partition(" ")[0]
+            if result.returncode == 0 and state.isdecimal() and int(state) > 10:
+                change.append(name)
+        self._write_nm_conf(names)
+        self.runner.run(["nmcli", "general", "reload"])
+        for name in change:
+            if self.runner.ok(["nmcli", "device", "set", name, "managed", "no"]):
+                self._nm_changed.append(name)
+
+    def _write_nm_conf(self, names: list[str]) -> None:
+        if self.dry_run:
             self._nm_conf_written = True
             return
-        names = [self.iface] + ([self.aux] if self.aux else [])
         content = "[keyfile]\nunmanaged-devices=" + ";".join(
             f"interface-name:{n}" for n in names
         ) + "\n"
@@ -801,13 +818,12 @@ class Helper:
                 NM_CONF.unlink(missing_ok=True)
             except OSError:
                 pass
-        if self._nm_conf_written or self.iface:
-            self._nmcli("general", "reload")
+        if self._nm_conf_written or self._nm_changed:
+            r.run(["nmcli", "general", "reload"])
         self._nm_conf_written = False
-        if self.iface:
-            self._nmcli("device", "set", self.iface, "managed", "yes")
-        if self.aux:
-            self._nmcli("device", "set", self.aux, "managed", "yes")
+        for name in self._nm_changed:
+            r.run(["nmcli", "device", "set", name, "managed", "yes"])
+        self._nm_changed.clear()
         # 5. Tailscale snapshot.
         if self._changed_tailscale and self.snapshot.tailscale_allow_lan is not None:
             val = "true" if self.snapshot.tailscale_allow_lan else "false"
@@ -820,6 +836,8 @@ class Helper:
         if self._masked_usbmuxd:
             r.run(["systemctl", "unmask", "--runtime", "usbmuxd.service", "usbmuxd.socket"])
             self._masked_usbmuxd = False
+            if self.snapshot.socket_was_active:
+                r.run(["systemctl", "start", "usbmuxd.socket"])
             if self.snapshot.usbmuxd_was_active:
                 r.run(["systemctl", "start", "usbmuxd.service"])
             r.run(["udevadm", "trigger", "--subsystem-match=usb",
