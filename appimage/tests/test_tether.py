@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -103,6 +104,7 @@ class TestHelperDryRun(unittest.TestCase):
     def make_helper(self) -> tuple[helper_mod.Helper, list[dict]]:
         events: list[dict] = []
         tmp = tempfile.mkdtemp(prefix="ios-tether-test-")
+        self.addCleanup(shutil.rmtree, tmp)
         h = helper_mod.Helper(Path(tmp), Path(tmp) / "run", emit=events.append, dry_run=True)
         return h, events
 
@@ -143,6 +145,7 @@ class TestHelperDryRun(unittest.TestCase):
 class TestHelperSubprocess(unittest.TestCase):
     def spawn(self) -> subprocess.Popen[str]:
         tmp = tempfile.mkdtemp(prefix="ios-tether-test-")
+        self.addCleanup(shutil.rmtree, tmp)
         return subprocess.Popen(
             [sys.executable, str(ROOT / "app" / "helper.py"),
              "--backend", tmp, "--runtime", str(Path(tmp) / "run"), "--dry-run"],
@@ -196,9 +199,12 @@ class TestHelperSubprocess(unittest.TestCase):
 class TestGuiClientCycles(unittest.TestCase):
     def test_20_cycles_no_leak_no_orphan(self) -> None:
         with tempfile.TemporaryDirectory() as runtime:
-            os.environ["XDG_RUNTIME_DIR"] = runtime
+            from unittest.mock import patch
+
+            self.enterContext(patch.dict(os.environ, XDG_RUNTIME_DIR=runtime))
             events: queue.Queue[dict] = queue.Queue()
             client = gui.HelperClient(events, dry_run=True)
+            self.addCleanup(client.shutdown)
             states: list[str] = []
 
             def drain_until(want: str) -> None:
@@ -220,17 +226,31 @@ class TestGuiClientCycles(unittest.TestCase):
             def fd_count() -> int:
                 return len(os.listdir("/proc/self/fd"))
 
-            rss_cycle5 = fd_cycle5 = 0
+            def counts() -> tuple[int, int, int]:
+                assert client.proc
+                # Give the old monitor one polling interval to exit.
+                time.sleep(0.25)
+                proc = Path(f"/proc/{client.proc.pid}")
+                rss = next(int(ln.split()[1]) for ln in (proc / "status").read_text().splitlines()
+                           if ln.startswith("VmRSS:"))
+                return (rss + rss_kb(), fd_count() + len(list((proc / "fd").iterdir())),
+                        len(os.listdir("/proc/self/task")) + len(list((proc / "task").iterdir())))
+
+            rss_cycle5 = fd_cycle5 = threads5 = 0
             for cycle in range(1, 21):
                 client.send({"cmd": "start", "uplink": "auto", "tailscale": True})
                 drain_until("RUNNING")
+                drain_until("RUNNING")  # lease event
                 client.send({"cmd": "restart", "uplink": "auto", "tailscale": True})
+                drain_until("STARTING")
                 drain_until("RUNNING")
                 client.send({"cmd": "stop"})
                 drain_until("IDLE")
                 if cycle == 5:
-                    rss_cycle5, fd_cycle5 = rss_kb(), fd_count()
-            rss20, fd20 = rss_kb(), fd_count()
+                    rss_cycle5, fd_cycle5, threads5 = counts()
+            rss20, fd20, threads20 = counts()
+            print(f"Threads {threads5}->{threads20}")
+            self.assertLessEqual(abs(threads20 - threads5), 1)
             print(f"\nRSS cycle5={rss_cycle5}KB cycle20={rss20}KB FD {fd_cycle5}->{fd20}")
             self.assertLess(rss20 - rss_cycle5, 3 * 1024, "RSS grew >3MB cycles 5->20")
             self.assertLessEqual(abs(fd20 - fd_cycle5), 1, "FD count drifted")

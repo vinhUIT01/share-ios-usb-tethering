@@ -40,7 +40,7 @@ done
 # --- Python (python-build-standalone, trimmed) ---
 mkdir -p "$ROOT/buildtools/pbs-extract"
 if [ ! -d "$ROOT/buildtools/pbs-extract/python" ]; then
-  tar --no-same-owner -xzf "$ROOT/buildtools/pbs-stripped.tar.gz" \
+  tar --no-same-owner -xzf "$ROOT/buildtools/downloads/pbs-stripped.tar.gz" \
       -C "$ROOT/buildtools/pbs-extract"
 fi
 cp -rp --no-preserve=ownership "$ROOT/buildtools/pbs-extract/python" "$APPDIR/usr/python"
@@ -72,10 +72,8 @@ done
 cp "$ROOT/src/dnsmasq-2.91/COPYING" "$APPDIR/usr/share/doc/share-iphone/dnsmasq-COPYING" 2>/dev/null || true
 {
   cat "$ROOT/logs/versions.txt"
-  echo "libusb $(git -C "$ROOT/src/libusb" log -1 --format='%h %cs %s')"
-  echo "dnsmasq 2.91 (thekelleys.org.uk tarball, minimal COPTS)"
+  echo "dnsmasq 2.91 (Debian upstream tarball, minimal COPTS)"
   echo "python-build-standalone cpython-3.12.12+20251209 install_only_stripped"
-  echo "built with zig cc -target x86_64-linux-gnu.2.35 (glibc floor)"
 } > "$APPDIR/usr/share/doc/share-iphone/VERSIONS.txt"
 
 # --- AppRun / desktop / icon ---
@@ -110,7 +108,7 @@ PYTHONDONTWRITEBYTECODE=1 "$PY/bin/python3" -c "import tkinter, tkinter.ttk, ssl
 echo "self-check OK"
 echo "AppDir size: $(du -sh "$APPDIR" | cut -f1)"
 ARCH=x86_64 "$ROOT/buildtools/squashfs-root/AppRun" \
-  --no-appstream "$APPDIR" "$OUT"
+  --runtime-file "$ROOT/buildtools/downloads/runtime" --no-appstream "$APPDIR" "$OUT"
 chmod +x "$OUT"
 ls -lh "$OUT"
-sha256sum "$OUT"
+sha256sum "$(basename "$OUT")" | tee "$OUT.sha256"

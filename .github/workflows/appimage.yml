@@ -1,0 +1,29 @@
+name: Check and build AppImage
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install build and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake libtool pkg-config libudev-dev libssl-dev libcurl4-openssl-dev patchelf screen xvfb xauth shellcheck
+          python -m pip install ruff==0.17.8 mypy==2.5.0 bandit==1.9.4
+      - run: ./appimage/bootstrap.sh
+      - run: ./appimage/verify.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Share-iPhone-x86_64
+          path: |
+            appimage/*.AppImage
+            appimage/*.AppImage.sha256
+          if-no-files-found: error
