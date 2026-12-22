@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 APP = Path(__file__).resolve().parents[1] / "app"
@@ -22,7 +24,7 @@ import helper  # noqa: E402
 class Session(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.events: list[dict] = []
+        self.events: list[dict[str, Any]] = []
         self.h = helper.Helper(self.root, self.root / "run", self.events.append, dry_run=True)
         self.addCleanup(self.h.handle, {"cmd": "quit"})
 
@@ -104,7 +106,7 @@ class Session(unittest.TestCase):
     def test_missing_nm(self) -> None:
         self.h.dry_run = False
         self.h.iface = "fake"
-        with patch.object(helper.shutil, "which", return_value=None):
+        with patch.object(shutil, "which", return_value=None):
             self.h._write_nm_conf()
             self.h._nmcli("general", "reload")
         self.assertFalse(self.h._nm_conf_written)

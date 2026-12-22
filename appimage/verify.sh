@@ -12,7 +12,7 @@ trap 'rm -rf "$work"' EXIT
 export APPDIR="$work/AppDir" PYTHONDONTWRITEBYTECODE=1
 py="$APPDIR/usr/python/bin/python3"
 ruff check app tests make-icon.py
-mypy --strict app
+mypy --strict app tests make-icon.py
 bandit -r app -ll
 shellcheck -S warning ./*.sh ../share-iphone.sh "$APPDIR/AppRun.sh"
 python3 tests/audit.py
@@ -21,6 +21,6 @@ python3 tests/audit.py
 "$APPDIR/usr/backend/bin/dnsmasq" --version >/dev/null
 env -u DISPLAY "$APPDIR/AppRun" --help
 "$py" -m unittest discover tests -v
-xvfb-run -a "$py" tests/test_gui_xvfb.py
+timeout 90 xvfb-run -a "$py" tests/test_gui_xvfb.py
 timeout 45 xvfb-run -a "$py" tests/gui_crash.py
 timeout 120 "$py" tests/cli_screen.py

@@ -480,6 +480,7 @@ class Helper:
                 prompted = True
                 device = self._find_apple_initial_device()
                 if device is not None:
+                    self.emit({"event": "replug"})
                     # Neon cycle 3: authorized toggle is NO-GO (no udev
                     # add/remove, EP0 may be hung). Physical replug only.
                     self.log(

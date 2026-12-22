@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Share iPhone — GUI for USB reverse tethering IdeaPad -> iPhone.
+"""Share iPhone — foreground CLI and unprivileged helper client.
 
-Unprivileged Tkinter GUI. On first Start it stages the backend (bundled
+The desktop starts staging eagerly. The CLI stages the backend (bundled
 usbmuxd/dnsmasq/libs + Python + root helper) into a 0700 dir under
 $XDG_RUNTIME_DIR (root cannot read the AppImage FUSE mount), then spawns
 the helper once via pkexec and talks JSON-lines to it. Start/Restart/Kill
@@ -22,11 +22,8 @@ import sys
 import tempfile
 import threading
 import time
-import tkinter as tk
 import unicodedata
 from pathlib import Path
-from tkinter import font as tkfont
-from tkinter import ttk
 from typing import Any
 
 MAX_LOG_LINES = 2000
@@ -61,13 +58,16 @@ def python_dir() -> Path | None:
 
 
 def list_uplinks(sysfs_net: Path = Path("/sys/class/net")) -> list[str]:
+    from helper import find_iphone_ifaces
+
+    excluded = {"lo", "tailscale0", *find_iphone_ifaces(sysfs_net)}
     names: list[str] = []
     try:
         entries = sorted(p.name for p in sysfs_net.iterdir())
     except OSError:
         return names
     for name in entries:
-        if name == "lo" or name == "tailscale0" or name.startswith("enx"):
+        if name in excluded:
             continue
         names.append(name)
     return names
@@ -80,7 +80,7 @@ class LogBuffer:
         self._lines: collections.deque[str] = collections.deque(maxlen=maxlen)
 
     def append(self, line: str) -> None:
-        self._lines.append(line)
+        self._lines.extend(line.splitlines())
 
     def text(self) -> str:
         return "\n".join(self._lines)
@@ -103,6 +103,10 @@ class HelperClient:
         self._stage_thread: threading.Thread | None = None
 
     # -- staging ---------------------------------------------------------
+    @property
+    def staging(self) -> bool:
+        return self._stage_thread is not None and self._stage_thread.is_alive()
+
     def stage_async(self) -> None:
         """Stage eagerly at GUI open, while the AppImage mount is fresh.
 
@@ -111,7 +115,7 @@ class HelperClient:
         extracts straight from the $APPIMAGE file (no FUSE reads at all),
         and starts immediately instead of waiting for Start.
         """
-        if self._stage_thread is not None:
+        if self.staging or self.stage_dir is not None or self._closed.is_set():
             return
 
         def _run() -> None:
@@ -422,174 +426,6 @@ class HelperClient:
             self.stage_dir = None
 
 
-class App(tk.Tk):
-    def __init__(self, dry_run: bool = False) -> None:
-        super().__init__()
-        self.title("Share iPhone — USB Reverse Tethering")
-        self.geometry("560x460")
-        self.minsize(520, 420)
-        self.events: queue.Queue[dict[str, Any]] = queue.Queue()
-        self.helper_client = HelperClient(self.events, dry_run=dry_run)
-        self.log_buffer = LogBuffer()
-        self.app_state = "IDLE"
-        self._build_ui()
-        self._log("Sẵn sàng. Cắm iPhone rồi bấm Start (hỏi mật khẩu 1 lần).")
-        self.helper_client.stage_async()
-        self.protocol("WM_DELETE_WINDOW", self.on_close)
-        self.after(100, self._poll_events)
-
-    # -- UI ---------------------------------------------------------------
-    def _build_ui(self) -> None:
-        style = ttk.Style(self)
-        try:
-            style.theme_use("clam")
-        except tk.TclError:
-            pass
-        base = tkfont.nametofont("TkDefaultFont")
-        base.configure(size=11)
-
-        root = ttk.Frame(self, padding=10)
-        root.pack(fill="both", expand=True)
-
-        badges = ttk.LabelFrame(root, text="Trạng thái", padding=8)
-        badges.pack(fill="x")
-        self.badge_service = self._badge(badges, 0, "Service")
-        self.badge_usb = self._badge(badges, 1, "iPhone USB")
-        self.badge_ip = self._badge(badges, 2, "Client IP")
-        self.badge_uplink = self._badge(badges, 3, "Uplink")
-        badges.columnconfigure((0, 1, 2, 3), weight=1)
-
-        controls = ttk.Frame(root, padding=(0, 8))
-        controls.pack(fill="x")
-        ttk.Label(controls, text="Uplink:").pack(side="left")
-        self.uplink_var = tk.StringVar(value="Auto")
-        values = ["Auto", *list_uplinks()]
-        self.uplink_box = ttk.Combobox(
-            controls, textvariable=self.uplink_var, values=values, state="readonly", width=16
-        )
-        self.uplink_box.pack(side="left", padx=(4, 12))
-        self.tailscale_var = tk.BooleanVar(
-            value=Path("/sys/class/net/tailscale0").exists()
-        )
-        ttk.Checkbutton(
-            controls, text="Tailscale LAN access", variable=self.tailscale_var
-        ).pack(side="left")
-
-        buttons = ttk.Frame(root)
-        buttons.pack(fill="x", pady=(0, 8))
-        self.btn_start = ttk.Button(buttons, text="▶ Start", command=self.on_start)
-        self.btn_restart = ttk.Button(buttons, text="↻ Restart", command=self.on_restart)
-        self.btn_kill = ttk.Button(buttons, text="■ Kill", command=self.on_kill)
-        self.btn_copy = ttk.Button(buttons, text="Copy Log", command=self.on_copy_log)
-        for btn in (self.btn_start, self.btn_restart, self.btn_kill):
-            btn.pack(side="left", expand=True, fill="x", padx=2)
-        self.btn_copy.pack(side="left", padx=2)
-
-        log_frame = ttk.LabelFrame(root, text="Log", padding=4)
-        log_frame.pack(fill="both", expand=True)
-        self.log_text = tk.Text(
-            log_frame, wrap="word", state="disabled", font=("TkFixedFont", 10), height=12
-        )
-        scroll = ttk.Scrollbar(log_frame, orient="vertical", command=self.log_text.yview)
-        self.log_text.configure(yscrollcommand=scroll.set)
-        self.log_text.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
-        self._refresh_buttons()
-
-    def _badge(self, parent: ttk.LabelFrame, col: int, title: str) -> ttk.Label:
-        frame = ttk.Frame(parent)
-        frame.grid(row=0, column=col, sticky="ew", padx=4)
-        ttk.Label(frame, text=title, font=("TkDefaultFont", 9, "bold")).pack(anchor="w")
-        value = ttk.Label(frame, text="● —")
-        value.pack(anchor="w")
-        return value
-
-    # -- actions ------------------------------------------------------------
-    def _payload(self, cmd: str) -> dict[str, Any]:
-        uplink = self.uplink_var.get()
-        return {
-            "cmd": cmd,
-            "uplink": "auto" if uplink == "Auto" else uplink,
-            "tailscale": bool(self.tailscale_var.get()),
-        }
-
-    def on_start(self) -> None:
-        self._send(self._payload("start"))
-
-    def on_restart(self) -> None:
-        self._send(self._payload("restart"))
-
-    def on_kill(self) -> None:
-        self._send({"cmd": "stop"})
-
-    def _send(self, cmd: dict[str, Any]) -> None:
-        try:
-            self.helper_client.send(cmd)
-        except (OSError, RuntimeError) as exc:
-            self._log(f"Không gửi được lệnh cho helper: {exc}")
-            self._set_state("ERROR")
-
-    def on_copy_log(self) -> None:
-        self.clipboard_clear()
-        self.clipboard_append(self.log_buffer.text())
-        self._log("(đã copy log)")
-
-    def on_close(self) -> None:
-        self._log("Đóng app, dọn dẹp...")
-        self.helper_client.shutdown()
-        self.destroy()
-
-    # -- events ---------------------------------------------------------------
-    def _poll_events(self) -> None:
-        try:
-            while True:
-                self._handle_event(self.events.get_nowait())
-        except queue.Empty:
-            pass
-        self.after(100, self._poll_events)
-
-    def _handle_event(self, obj: dict[str, Any]) -> None:
-        kind = obj.get("event")
-        if kind == "log":
-            self._log(str(obj.get("msg", "")))
-        elif kind == "state":
-            self._set_state(str(obj.get("state", "IDLE")))
-            iface = obj.get("iface")
-            self.badge_usb.configure(text=f"● {iface}" if iface else "● chưa cắm")
-            ip = obj.get("client_ip")
-            self.badge_ip.configure(text=f"● {ip}" if ip else "● Waiting DHCP")
-            uplink = obj.get("uplink")
-            ts = " + tailscale0" if obj.get("tailscale") else ""
-            self.badge_uplink.configure(text=f"● {uplink}{ts}" if uplink else "● —")
-        elif kind == "helper_exit" and self.app_state not in ("IDLE", "STOPPING"):
-            self._log(f"Helper đã thoát (rc={obj.get('rc')}).")
-            self._set_state("ERROR")
-
-    def _set_state(self, state: str) -> None:
-        self.app_state = state if state in STATES else "ERROR"
-        self.badge_service.configure(text=f"● {self.app_state}")
-        self._refresh_buttons()
-
-    def _refresh_buttons(self) -> None:
-        running = self.app_state in ("STARTING", "RUNNING", "STOPPING")
-        self.btn_start.configure(state="disabled" if running else "normal")
-        self.btn_restart.configure(state="normal" if running else "disabled")
-        self.btn_kill.configure(state="normal" if self.app_state != "IDLE" else "disabled")
-
-    def _log(self, msg: str) -> None:
-        if not msg:
-            return
-        self.log_buffer.append(msg)
-        self.log_text.configure(state="normal")
-        self.log_text.insert("end", msg + "\n")
-        # Trim widget to the same ring-buffer bound.
-        lines = int(self.log_text.index("end-1c").split(".")[0])
-        if lines > MAX_LOG_LINES:
-            self.log_text.delete("1.0", f"{lines - MAX_LOG_LINES + 1}.0")
-        self.log_text.see("end")
-        self.log_text.configure(state="disabled")
-
-
 def _ascii_text(text: str) -> str:
     # Vietnamese Đ/đ do not decompose under Unicode normalization.
     text = text.translate(str.maketrans({"Đ": "D", "đ": "d", "—": "-", "→": "->"}))
@@ -702,6 +538,8 @@ def main(argv: list[str] | None = None) -> int:
     dry_run = os.environ.get("IOS_TETHER_DRY_RUN") == "1"
     if args.cli:
         return run_cli(args.uplink, not args.no_tailscale, dry_run, args.ascii)
+    from window import App
+
     app = App(dry_run=dry_run)
     app.mainloop()
     return 0

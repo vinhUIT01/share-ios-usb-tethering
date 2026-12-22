@@ -2,7 +2,7 @@
 
 ## Resume here
 
-Base `698712a` (v3.6). Read the handoff, README, test report, Neon decisions and manual baseline. Reviewed the code. Fetched and merged amendment b710275. PRs #1–3 have green Actions push runs, including no-FUSE launches on Alpine and Debian bullseye. Stability chunk ready on `codex/helper-stability` for PR against `codex/anylinux`. Next branch `codex/window` from `codex/helper-stability`. Replace the no-Xft Tk library (escaped Vietnamese in the old Xvfb capture), implement the connection and debug views, verify the packaged GUI and update the test report. Muse reviews and merges each PR in stack order after checks pass. No signing, credentials or hardware required for dry-run tests.
+Base `698712a` (v3.6). Read the handoff, README, test report, Neon decisions and manual baseline. Reviewed the code. Fetched and merged amendment b710275. All five chunks implemented. PRs #1–4 passed both push and pull-request Actions checks. Final branch `codex/window` verified locally for PR against `codex/helper-stability`. Next check the final Actions job and artifact, then have Muse review and merge in order and run the [hardware checklist](appimage/TEST-REPORT.md). Muse reviews and merges each PR in stack order after checks pass. No signing, credentials or hardware required for dry-run tests.
 
 ## Design and review order
 
@@ -14,7 +14,7 @@ Base `698712a` (v3.6). Read the handoff, README, test report, Neon decisions and
 
 ## Toolkit decision
 
-Use the existing Python/Tk runtime with a fresh Linux-style ttk layout, system named fonts, native window decoration and keyboard navigation. Drop clam. Keep the CLI independent of GUI initialization. Tk adds no toolkit payload to the existing ~17 MB image and no new ELF dependencies. It uses X11 or XWayland, so a Wayland-only session without XWayland needs the CLI. This is a Linux-style UI, not native Wayland support.
+Use the existing Python/Tk runtime with a fresh Linux-style ttk layout, system named fonts, native window decoration and keyboard navigation. Drop clam. Keep the CLI independent of GUI initialization. The original Tk was built without Xft. Xvfb showed escaped Vietnamese. We replaced its Tk library and matching scripts with the Ubuntu 22.04 Xft build and included its dependency libraries. DwarFS still keeps the image smaller than the previous build. It uses X11 or XWayland, so a Wayland-only session without XWayland needs the CLI. This is a Linux-style UI, not native Wayland support.
 
 GTK4/libadwaita would give GNOME styling and native Wayland/X11 but adds PyGObject, introspection data, schemas and GTK/Adwaita libraries. Depending on host versions weakens portability. Qt 6 also offers both display backends but needs a binding, Qt libraries, platform and theme plugins. Both increase bundle size and require auditing extra libraries on the 2.35 floor. Neither benefits the headless path.
 
@@ -32,3 +32,5 @@ Run ruff, strict mypy, Bandit (no medium/high), ShellCheck warning, all unit tes
 3. AnyLinux • full local gate passed, 16 tests, cycles 57,840 → 57,892 KiB, FD 10 → 10, threads 3 → 3. Actual AppImage auto-extracted with no /dev/fuse and unavailable user namespace mapping. Three real screen sessions passed including Ctrl+C cleanup. Forced extraction with SIGTERM also passed. 16,282,886 bytes, 26 ELF files, GLIBC max 2.35, SHA256 `bcf7f5c3d1a37417a483c822dd67addf5f0ede667ddc8fcd7d7ce0cf677febcc`. Host libudev requires GLIBC 2.38 here so the USB process must retain the host loader. CI includes Alpine and Debian bullseye frontend starts. No claim of end-to-end musl tethering or verified namespace mounting.
 
 4. Stability • 25 tests and complete local gate passed, including real SIGKILL of Xvfb GUI and both pipes closed. The helper exited with status 0, the stage disappeared, and the supervisor reaped the helper. Single session worker owns setup, monitoring and cleanup. Added host session lock, scoped stale-child recovery, child log streaming, firewall error rollback, lease filtering and subnet overlap checks. Cycles 57,492 → 57,504 KiB, FD 10 → 10, threads 3 → 3. Image 16,353,630 bytes, GLIBC 2.35, SHA256 `7ff698f79cbcab9bd5eb68e0b40a8a69cbb4219598d9b2c012875bac14f02aab`.
+
+5. Window • separate debug view, Xft, keyboard and clipboard checks. Local verification passed. 25 tests plus GUI, crash and screen demos, 12 Python files under strict mypy. GUI 20 cycles with RSS +8 KiB, 10 FD and 3 threads, 50k lines with no RSS growth from 10k to 50k. Image 16,416,333 bytes, 41 ELF files, GLIBC 2.35, SHA256 `0b2b1a4cfcf944ee20be62284b7fd234f23e898fb18ae6391394da448feacd18`. Use the matched checksum from each Actions artifact for that build.

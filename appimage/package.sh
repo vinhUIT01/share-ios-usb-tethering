@@ -69,6 +69,26 @@ dpkg-deb -x "$tools/libc.deb" "$ROOT/buildtools/glibc"
 cp "$ROOT"/buildtools/glibc/lib/x86_64-linux-gnu/{ld-linux-x86-64.so.2,libc.so.6,libdl.so.2,libpthread.so.0,libutil.so.1,librt.so.1,libm.so.6} "$PY/lib/"
 cp "$ROOT/buildtools/glibc/usr/share/doc/libc6/copyright" "$docs/glibc-copyright"
 cp "$tools"/*-LICENSE "$docs/"
+
+# The standalone Tk build uses X core fonts. On a minimal X server it
+# displays Vietnamese as literal backslash escapes. Use Tk 8.6 with Xft
+# and its matching scripts and libraries, without touching the Python ELF.
+ui=$(mktemp -d)
+trap 'rm -rf "$ui"' EXIT
+while read -r path hash; do
+  deb="$tools/xft/${path##*/}"
+  echo "$hash  $deb" | sha256sum -c -
+  dpkg-deb -x "$deb" "$ui"
+done < "$ROOT/xft-packages.txt"
+for license in "$ui"/usr/share/doc/*/copyright; do
+  cp -L "$license" "$docs/$(basename "$(dirname "$license")")-copyright"
+done
+rm -rf "$PY/lib/tk8.6"
+cp -a "$ui/usr/share/tcltk/tk8.6" "$PY/lib/"
+cp -a "$ui"/{lib,usr/lib}/x86_64-linux-gnu/*.so* "$PY/lib/"
+rm -f "$PY"/lib/{libbrotlienc,libexpatw}.so* \
+      "$PY"/lib/python3.12/lib-dynload/{_ctypes_test,_crypt,_dbm}*.so
+
 tar -xf "$tools/helper.tar" -C "$APPDIR" sharun dash dash-COPYING
 mv "$APPDIR/dash-COPYING" "$docs/"
 mv "$APPDIR/sharun" "$APPDIR/AppRun"
@@ -83,7 +103,7 @@ cp "$APPDIR/AppRun" "$PY/bin/dnsmasq"
 ln -s ../../python/bin/dnsmasq "$APPDIR/usr/backend/bin/dnsmasq"
 
 # --- app code ---
-cp "$ROOT/app/app.py" "$ROOT/app/helper.py" "$APPDIR/usr/share/ios-tether/"
+cp "$ROOT/app/window.py" "$ROOT/app/app.py" "$ROOT/app/helper.py" "$APPDIR/usr/share/ios-tether/"
 
 # --- licenses / versions ---
 for proj in libplist libimobiledevice-glue libusbmuxd libtatsu libimobiledevice usbmuxd libusb; do
@@ -94,6 +114,7 @@ done
 cp "$ROOT/src/dnsmasq-2.91/COPYING" "$APPDIR/usr/share/doc/share-iphone/dnsmasq-COPYING" 2>/dev/null || true
 {
   cat "$ROOT/logs/versions.txt"
+  echo "Tk 8.6.12 (Ubuntu 22.04 Xft)"
   echo "uruntime 0.8.5 DwarFS, AnyLinux sharun 3.12.1, glibc 2.35-0ubuntu3.19"
   echo "dnsmasq 2.91 (Debian upstream tarball, minimal COPTS)"
   echo "python-build-standalone cpython-3.12.12+20251209 install_only_stripped"
@@ -132,7 +153,7 @@ echo "AppDir size: $(du -sh "$APPDIR" | cut -f1)"
 # The full runtime supplies mkdwarfs. Only its static lite sibling ships.
 "$tools/uruntime-appimage-dwarfs-x86_64" --appimage-mkdwarfs \
   --header "$tools/uruntime-lite" --set-owner 0 --set-group 0 --set-time 0 \
-  --no-history --no-create-timestamp -l 7 -C lzma:level=6 -S 23 \
+  --no-history --no-create-timestamp -l 8 -C lzma:level=7 -S 24 \
   -f -i "$APPDIR" -o "$OUT"
 chmod +x "$OUT"
 ls -lh "$OUT"
