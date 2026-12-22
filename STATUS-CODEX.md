@@ -2,7 +2,7 @@
 
 ## Resume here
 
-Base `698712a` (v3.6). Read the handoff, README, test report, Neon decisions and manual baseline. Reviewed the code. Fetched and merged amendment b710275. PRs #1 and #2 have green Actions push runs. Packaging amendment verified locally on `codex/anylinux` for PR against `codex/cli-utf8`. Next create `codex/helper-stability` from `codex/anylinux`, starting with concurrent cleanup and broken pipes. Muse reviews and merges each PR in stack order after checks pass. No signing, credentials or hardware required for dry-run tests.
+Base `698712a` (v3.6). Read the handoff, README, test report, Neon decisions and manual baseline. Reviewed the code. Fetched and merged amendment b710275. PRs #1–3 have green Actions push runs, including no-FUSE launches on Alpine and Debian bullseye. Stability chunk ready on `codex/helper-stability` for PR against `codex/anylinux`. Next branch `codex/window` from `codex/helper-stability`. Replace the no-Xft Tk library (escaped Vietnamese in the old Xvfb capture), implement the connection and debug views, verify the packaged GUI and update the test report. Muse reviews and merges each PR in stack order after checks pass. No signing, credentials or hardware required for dry-run tests.
 
 ## Design and review order
 
@@ -30,3 +30,5 @@ Run ruff, strict mypy, Bandit (no medium/high), ShellCheck warning, all unit tes
 2. CLI • updated encoding, ASCII output and invocation notes. All 16 tests and full local gate passed. Cycle RSS 55,004 → 55,052 KiB, FD 10 → 10, threads 3 → 3. All three UTF-8 screen cases matched the raw bytes and displayed text. Foreground ASCII and UTF-8 SIGTERM checks passed. Image 17,263,096 bytes, GLIBC 2.34, SHA256 `1782b83228e305d726c760896cceb9515dc753048397eb3eef455acca6a29e0e`.
 
 3. AnyLinux • full local gate passed, 16 tests, cycles 57,840 → 57,892 KiB, FD 10 → 10, threads 3 → 3. Actual AppImage auto-extracted with no /dev/fuse and unavailable user namespace mapping. Three real screen sessions passed including Ctrl+C cleanup. Forced extraction with SIGTERM also passed. 16,282,886 bytes, 26 ELF files, GLIBC max 2.35, SHA256 `bcf7f5c3d1a37417a483c822dd67addf5f0ede667ddc8fcd7d7ce0cf677febcc`. Host libudev requires GLIBC 2.38 here so the USB process must retain the host loader. CI includes Alpine and Debian bullseye frontend starts. No claim of end-to-end musl tethering or verified namespace mounting.
+
+4. Stability • 25 tests and complete local gate passed, including real SIGKILL of Xvfb GUI and both pipes closed. The helper exited with status 0, the stage disappeared, and the supervisor reaped the helper. Single session worker owns setup, monitoring and cleanup. Added host session lock, scoped stale-child recovery, child log streaming, firewall error rollback, lease filtering and subnet overlap checks. Cycles 57,492 → 57,504 KiB, FD 10 → 10, threads 3 → 3. Image 16,353,630 bytes, GLIBC 2.35, SHA256 `7ff698f79cbcab9bd5eb68e0b40a8a69cbb4219598d9b2c012875bac14f02aab`.
