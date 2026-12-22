@@ -2,9 +2,17 @@
 
 ## Resume here
 
-Seven chunks ready for Muse. Reviewed the v3.6 baseline (`698712a`) and incorporated the handoff amendment (`b710275`) in #3. The latest branch is `codex/restore-host` (#7), based on `codex/session-checks` (#6).
+Seven stacked PRs are ready for Muse. Reviewed the v3.6 baseline (`698712a`) and incorporated the handoff amendment (`b710275`) in #3. The tip is [#7](https://github.com/vinhUIT01/share-ios-usb-tethering/pull/7) on `codex/restore-host`, based on `codex/session-checks` (#6).
 
-**Next for Muse** — check the two latest Actions runs on #7. Download the image and checksum together from the same artifact and run `sha256sum -c Share-iPhone-x86_64.AppImage.sha256`. Each build has its own digest. The [hardware checklist](appimage/TEST-REPORT.md) remains open. Review and merge #1 → #2 → #3 → #4 → #5 → #6 → #7 in order, retargeting each next PR to main once its predecessor lands. Preserve commit ancestry for the stack. Recheck CI on main. No signing, credentials or hardware required for dry-run tests.
+**Resume with Muse review and Morton’s [hardware checklist](appimage/TEST-REPORT.md#checklist-nghiệm-thu-trên-máy-thật).** The stack has not been merged. Review and merge #1 → #2 → #3 → #4 → #5 → #6 → #7 in order once checks pass. Retarget each next PR to main once its predecessor lands and preserve commit ancestry. Recheck CI on main.
+
+Both push and pull-request Actions passed for all seven chunks. The [push](https://github.com/vinhUIT01/share-ios-usb-tethering/actions/runs/51015785462) and [PR](https://github.com/vinhUIT01/share-ios-usb-tethering/actions/runs/51015835979) checks at `f098158` include all 33 tests, leak checks, the real screen session, and no-FUSE launch tests. This status update only changes documentation.
+
+## Verified Actions build for the hardware test
+
+Use the [image and checksum ZIP](https://github.com/vinhUIT01/share-ios-usb-tethering/actions/runs/51015835979/artifacts/17529157747) from the [#7 pull request run](https://github.com/vinhUIT01/share-ios-usb-tethering/actions/runs/51015835979) at `f098158`. After extracting the ZIP, run `sha256sum -c Share-iPhone-x86_64.AppImage.sha256` and `chmod +x Share-iPhone-x86_64.AppImage`. This image is 16,431,361 bytes. Its SHA256 is `c2d882d143ce9b76918c60b4e5337e35a44cbb35676c58eff64c9228853ac1a6`. Other builds can have different digests. Always use the matching checksum.
+
+Downloaded the Actions artifact and verified both the archive digest and the image checksum. Confirmed that all three Python sources match the checkout. Rechecked the static launchers, 41 extracted ELFs (GLIBC ceiling 2.35), host libudev, GNU screen bytes in all three locales, SIGTERM, and the full GUI dry run on a second system without /dev/fuse. The image extracted automatically, reached a simulated lease, displayed Vietnamese in Debug log, restarted, stopped and removed its temporary directories on close. CI also started the frontend with `--help` on Alpine and Debian bullseye. [Compatibility limits](appimage/ANYLINUX.md) still apply to actual USB use.
 
 ## Design and review order
 
