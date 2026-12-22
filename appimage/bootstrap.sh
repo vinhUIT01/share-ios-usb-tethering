@@ -31,6 +31,11 @@ fetch helper.tar 'https://github.com/pkgforge-dev/Anylinux-sharun/releases/downl
 fetch Anylinux-sharun-LICENSE https://raw.githubusercontent.com/pkgforge-dev/Anylinux-sharun/3.12.1/LICENSE
 fetch uruntime-LICENSE https://raw.githubusercontent.com/VHSgunzo/uruntime/v0.8.5/LICENSE
 fetch libc.deb https://archive.ubuntu.com/ubuntu/pool/main/g/glibc/libc6_2.35-0ubuntu3.19_amd64.deb
+mkdir -p xft
+while read -r path hash; do
+  fetch "xft/${path##*/}" "https://archive.ubuntu.com/ubuntu/$path"
+  echo "$hash  xft/${path##*/}" | sha256sum -c -
+done < "$root/xft-packages.txt"
 sha256sum -c "$root/sources.sha256"
 for name in libplist libimobiledevice-glue libusbmuxd libtatsu libimobiledevice usbmuxd libusb dnsmasq-2.91; do
   dir="$root/src/$name"

@@ -12,7 +12,9 @@ import tempfile
 import time
 import tracemalloc
 import unittest
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "app"))
@@ -21,7 +23,7 @@ import app as gui  # noqa: E402
 import helper as helper_mod  # noqa: E402
 
 
-def wait_for(predicate, timeout=10.0, interval=0.05):  # type: ignore[no-untyped-def]
+def wait_for(predicate: Callable[[], bool], timeout: float = 10.0, interval: float = 0.05) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():
@@ -84,6 +86,10 @@ class TestParsing(unittest.TestCase):
             real, aux = helper_mod.find_iphone_ifaces(net)
             self.assertEqual(real, "enxREAL")
             self.assertEqual(aux, "enxAUX")
+            (net / "enxLAN").mkdir()
+            self.assertEqual(gui.list_uplinks(net), ["enxLAN"])
+            (usb / "bConfigurationValue").unlink()
+            self.assertEqual(helper_mod.find_iphone_ifaces(net), (None, None))
 
 class TestLogBuffer(unittest.TestCase):
     def test_ring_buffer_50k_lines(self) -> None:
@@ -101,8 +107,8 @@ class TestLogBuffer(unittest.TestCase):
 
 
 class TestHelperDryRun(unittest.TestCase):
-    def make_helper(self) -> tuple[helper_mod.Helper, list[dict]]:
-        events: list[dict] = []
+    def make_helper(self) -> tuple[helper_mod.Helper, list[dict[str, Any]]]:
+        events: list[dict[str, Any]] = []
         tmp = tempfile.mkdtemp(prefix="ios-tether-test-")
         self.addCleanup(shutil.rmtree, tmp)
         h = helper_mod.Helper(Path(tmp), Path(tmp) / "run", emit=events.append, dry_run=True)
@@ -152,9 +158,9 @@ class TestHelperSubprocess(unittest.TestCase):
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
         )
 
-    def read_until_state(self, proc: subprocess.Popen[str], want: str) -> list[dict]:
+    def read_until_state(self, proc: subprocess.Popen[str], want: str) -> list[dict[str, Any]]:
         assert proc.stdout is not None
-        seen: list[dict] = []
+        seen: list[dict[str, Any]] = []
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             line = proc.stdout.readline()
@@ -202,7 +208,7 @@ class TestGuiClientCycles(unittest.TestCase):
             from unittest.mock import patch
 
             self.enterContext(patch.dict(os.environ, XDG_RUNTIME_DIR=runtime))
-            events: queue.Queue[dict] = queue.Queue()
+            events: queue.Queue[dict[str, Any]] = queue.Queue()
             client = gui.HelperClient(events, dry_run=True)
             self.addCleanup(client.shutdown)
             states: list[str] = []

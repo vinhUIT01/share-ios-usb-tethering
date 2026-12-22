@@ -30,7 +30,7 @@ class TestEncoding(unittest.TestCase):
         usage = subprocess.check_output([sys.executable, APP / "app.py", "--help"], env=env)
         self.assertIn("mặc định", usage.decode())
         with tempfile.TemporaryDirectory() as tmp:
-            cmd = [sys.executable, APP / "helper.py", "--dry-run",
+            cmd = [sys.executable, str(APP / "helper.py"), "--dry-run",
                    "--backend", tmp, "--runtime", tmp]
             wire = '{"cmd":"cắm lại"}\n{"cmd":"quit"}\n'.encode()
             raw = subprocess.check_output(cmd, input=wire, env=env, timeout=10)

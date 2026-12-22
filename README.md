@@ -24,6 +24,24 @@ Plug in the unlocked iPhone; if it was plugged in before Start and the
 log asks, unplug/replug once while waiting (mode switch needs a fresh
 enumeration). The subnet auto-rotates within 10.42–10.49.0.0/24 if taken.
 
+## Desktop
+
+Choose **Auto** for the default route or pick an uplink. Set Tailscale
+LAN access before Start. Restart applies any changes. Kill restores
+the network and leaves the helper available for the next Start. Closing
+the window exits the helper. Only the helper requests elevation.
+
+**Debug log** opens a separate view. Ctrl+L switches views and Escape
+returns to the connection. Turn off Autoscroll to inspect earlier
+lines. Copy Log copies the most recent 2,000 lines including usbmuxd
+and dnsmasq diagnostics. Review device IDs and addresses before sharing.
+The main view keeps the physical replug prompt visible.
+
+For a demo without touching the host network, set
+`IOS_TETHER_DRY_RUN=1` before the executable. The simulated lease
+is 10.42.0.26. The GUI and CLI still exercise extraction, startup,
+the helper protocol and shutdown.
+
 ## Vietnamese over SSH and GNU screen
 
 Use a UTF-8 terminal with Vietnamese glyphs (for example DejaVu Sans Mono).
@@ -55,7 +73,8 @@ For a legacy terminal, run
 
 ## Layout
 
-- `appimage/app/app.py` — Tkinter GUI + `--cli` headless mode
+- `appimage/app/window.py` — desktop connection and debug views
+- `appimage/app/app.py` — foreground CLI and helper client
 - `appimage/app/helper.py` — root helper (pkexec, JSON-lines protocol)
 - `appimage/build-*.sh`, `appimage/package.sh` — build stack + AppImage
 - `appimage/tests/` — unit / dry-run / GUI Xvfb tests
@@ -79,7 +98,7 @@ coordination lock file.
 DwarFS contains sharun, static dash, a private glibc 2.35 loader for
 Python, Tk and dnsmasq, and the USB backend. Starting the frontend and
 reading `--help` do not require a host Python, glibc or /bin/sh.
-The desktop needs an X11 display or XWayland. Use `--cli` over SSH.
+The desktop needs an X11 display or XWayland and installed fonts. Use `--cli` over SSH.
 
 **Actual tethering still needs a compatible host.** On the USB side we
 use the system loader, libudev, OpenSSL 3 and their dependencies. Use a
@@ -100,7 +119,8 @@ cd appimage && sha256sum -c Share-iPhone-x86_64.AppImage.sha256
 ```
 
 Bootstrap checks the downloaded source and tool archives against
-`appimage/sources.sha256`. Review upstream releases before changing any checksum. The scripts never
+`appimage/sources.sha256` and `appimage/xft-packages.txt`. Review upstream
+releases before changing any checksum. The scripts never
 install drivers. For Python-only edits rerun `./appimage/package.sh`
 then `./appimage/verify.sh`. Tests use a private screen socket directory,
 Xvfb, the extracted Python and simulated networking.

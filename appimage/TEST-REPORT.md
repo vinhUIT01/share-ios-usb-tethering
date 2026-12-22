@@ -1,5 +1,64 @@
 # Share iPhone AppImage — Báo cáo build & test
 
+## Bản Codex • 22/12/2026
+
+Đây là kết quả chạy mô phỏng trên Linux x86-64. Các mục lịch sử từ
+12/12 bên dưới mô tả từng bản cũ. Không áp dụng lại cờ hạ quyền usbmuxd
+hay thao tác ghi `authorized` trong các bản thử trước đây.
+
+### Kết quả cục bộ
+
+- AppImage DwarFS 16.416.333 byte. SHA256
+  `0b2b1a4cfcf944ee20be62284b7fd234f23e898fb18ae6391394da448feacd18`.
+  Dùng tệp .sha256 đi kèm cho từng bản build trên Actions.
+- Self-check trước đóng gói và sau giải nén đều đạt. Đã kiểm tra 41
+  ELF, GLIBC cao nhất 2.35, RUNPATH và libudev từ host. Python, Tk và
+  glibc riêng được xác nhận qua /proc/self/maps. Không strip Python.
+- Ruff, mypy strict trên 12 tệp Python, ShellCheck mức warning đều đạt.
+  Bandit trên ứng dụng có 0 Medium, 0 High. 25 unit/integration test đạt.
+- GUI chạy bằng Python và mã trong gói dưới Xvfb. 20 vòng Start →
+  RUNNING → Restart → Kill, một helper. Từ vòng 5 đến vòng 20 RSS GUI
+  39.284 → 39.292 KiB, FD 10 → 10, luồng 3 → 3. Bài đo riêng cho
+  client và helper cộng lại 59.284 → 59.304 KiB, FD 10 → 10, luồng 3 → 3.
+- Đẩy 50.000 dòng vào khung Debug log, RSS ở 10.000 và 50.000 dòng
+  đều 39.552 KiB. Copy Log khớp đúng 2.000 dòng cuối. Đã thử tắt cuộn,
+  chọn uplink, bật Tailscale, Escape, Kill và đóng cửa sổ. SIGKILL GUI
+  khi RUNNING khiến helper thoát qua EOF với mã 0, xóa stage và được thu hồi.
+- Tk cũ không có Xft nên một số chữ tiếng Việt trong ảnh chụp Xvfb
+  hiện thành mã Unicode. Bản mới dùng Tk 8.6.12 có Xft, bộ font của
+  desktop và font cố định cho log. Đã kiểm tra ảnh chụp chữ có dấu.
+- Không có /dev/fuse, không tạo được ánh xạ UID. AppImage tự giải nén
+  khi chạy trực tiếp, dọn thư mục sau Ctrl+C trong screen. Chế độ ép
+  giải nén cũng qua SIGTERM ở cả UTF-8 và ASCII. uruntime có thể giữ lại
+  tệp khóa 0 byte. Xem [đánh giá AnyLinux](ANYLINUX.md).
+- Với locale C và cửa sổ screen không bật UTF-8, log gốc chứa byte
+  `43 e1 ba af 6d` cho “Cắm” nhưng PTY khi gắn lại nhận
+  `43 c3 a1 c2 ba c2 af 6d`. Với `screen -U` lúc tạo và gắn lại,
+  cả log và PTY chứa đúng “THÀNH CÔNG: iPhone nhận IP 10.42.0.26”
+  trong ba trường hợp C.UTF-8, C và không đặt locale. Đã tắt cơ chế
+  tự chuyển locale và UTF-8 của Python trong bài thử.
+
+### Checklist nghiệm thu trên máy thật
+
+- [ ] So sánh trước/sau bằng iptables-save, ip addr, ip route, sysctl
+  net.ipv4.ip_forward, trạng thái usbmuxd.service/socket, uid:gid của
+  /var/lib/lockdown, NM và tùy chọn Tailscale LAN. Không chia sẻ log thô
+  có thông tin cá nhân.
+- [ ] Chạy GUI thường trên X11 và Wayland có XWayland. Thử đường FUSE,
+  namespace nếu có và ép giải nén. Xác nhận pkexec hỏi một lần, helper
+  có quyền root trên host, không yêu cầu mật khẩu khi Restart và Kill.
+- [ ] Cắm sau Start rồi thử lại khi đã cắm sẵn. Kiểm tra sạc, Trust,
+  config 5 và cdc_ncm 02/04. Nếu còn config 4, xác nhận nhắc rút cắm
+  sau khoảng 3 giây. Rút cắm 5 lần và đổi cổng.
+- [ ] Tắt Wi-Fi và dữ liệu di động trên iPhone. Kiểm tra DHCPACK dưới
+  15 giây, DNS, Safari, NAT qua uplink và exit node, tải liên tục 30 phút.
+  Thử subnet 10.42 đã bận và Debian không cài nmcli.
+- [ ] Đối chiếu snapshot sau Kill, đóng cửa sổ, Ctrl+C/SIGTERM và khi
+  GUI chết. Xác nhận không còn tiến trình con, stage, chain IOS_TETHER_*,
+  IP gateway hay cấu hình NM tạm. Kiểm tra Files truy cập ảnh như trước.
+
+## Lịch sử các bản trước
+
 Ngày: 2026-12-12. Kiến trúc theo chốt của Neon (Gemini 4 Neon Extra High,
 URL context bật, chat AI Studio `15xfv2ocXZSgXkvb0ZNtRSlPfcub8d3Y6`),
 chi tiết trong `NEON-DECISIONS.md`.

@@ -87,7 +87,7 @@ if __name__ == "__main__":
             for key in ("DISPLAY", "APPDIR", "APPIMAGE"):
                 env.pop(key, None)
             env.update(APPIMAGE_EXTRACT_AND_RUN="1", TMPDIR=tmp, REUSE_CHECK_DELAY="0")
-            args = [APP, "--cli", "--uplink", "test0", "--no-tailscale"]
+            args = [str(APP), "--cli", "--uplink", "test0", "--no-tailscale"]
             if ascii_only:
                 args.append("--ascii")
             with subprocess.Popen(args, env=env, stdout=subprocess.PIPE) as proc:

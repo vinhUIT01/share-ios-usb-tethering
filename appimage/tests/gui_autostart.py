@@ -13,9 +13,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 app_dir = Path(os.environ.get("APPDIR", ROOT / "squashfs-root"))
 sys.path.insert(0, str(app_dir / "usr" / "share" / "ios-tether"))
-sys.path.insert(0, str(ROOT / "app"))
+sys.path.append(str(ROOT / "app"))
 
-import app as gui  # noqa: E402
+import window as gui  # noqa: E402
 
 
 def main() -> int:
