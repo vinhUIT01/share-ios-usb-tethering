@@ -2,7 +2,9 @@
 
 ## Resume here
 
-Base `698712a` (v3.6). Read the handoff, README, test report, Neon decisions and manual baseline. Reviewed the code. Fetched and merged amendment b710275. Six chunks ready. First five PRs have green push and pull-request Actions checks. Latest branch `codex/session-checks` targets `codex/window`. Resume with the latest Actions run for that branch, confirm the image and its matching checksum, then review and merge in stack order. Keep each following branch based on its predecessor until the predecessor is merged. Recheck the final merge on main. The [hardware checklist](appimage/TEST-REPORT.md) remains open. Muse reviews and merges each PR in stack order after checks pass. No signing, credentials or hardware required for dry-run tests.
+The six stacked PRs are open for Muse. Reviewed the v3.6 baseline (`698712a`) and incorporated the handoff amendment (`b710275`) in #3. Both push and pull-request runs passed for all six chunks, including [the first #6 build](https://github.com/vinhUIT01/share-ios-usb-tethering/actions/runs/50968006365). The final #6 follow-up tightens ELF verification without changing the payload.
+
+**Next for Muse** — check the two latest runs on `codex/session-checks` (#6, based on `codex/window`). Download the image and checksum together from the same Actions artifact and run `sha256sum -c Share-iPhone-x86_64.AppImage.sha256`. Each build has its own digest. The [hardware checklist](appimage/TEST-REPORT.md) remains open. Review and merge #1 → #2 → #3 → #4 → #5 → #6 in order, retargeting each next PR to main once its predecessor lands. Preserve commit ancestry for the stack. Recheck CI on main. No signing, credentials or hardware required for dry-run tests.
 
 ## Design and review order
 
@@ -37,6 +39,8 @@ Run ruff, strict mypy, Bandit (no medium/high), ShellCheck warning, all unit tes
 5. Window • separate debug view, Xft, keyboard and clipboard checks. Local verification passed. 25 tests plus GUI, crash and screen demos, 12 Python files under strict mypy. GUI 20 cycles with RSS +8 KiB, 10 FD and 3 threads, 50k lines with no RSS growth from 10k to 50k. Image 16,416,333 bytes, 41 ELF files, GLIBC 2.35, SHA256 `0b2b1a4cfcf944ee20be62284b7fd234f23e898fb18ae6391394da448feacd18`. Use the matched checksum from each Actions artifact for that build.
 
 6. Session checks • all 30 tests and the full local gate passed. Includes SIGINT during staging, a minimal PATH and LANG=C from /, cancellation while waiting, late replug prompts, multiple USB devices, and sustained unplug detection. tmux 3.5a also showed the correct UTF-8 dry-run lease and cleaned up on Ctrl+C. Final client and helper RSS was 59,188 → 59,196 KiB. GUI 38,384 → 38,388 KiB, FD 10 → 10, threads 3 → 3, 50k log flood flat after 10k. 16,418,445 bytes, 41 ELF files, GLIBC 2.35, local SHA256 `a68af77df2a93be2af0ef930fe89b13a2177a901ca2a24e52f5553dc6fa25af5`. The CI build has its own checksum.
+
+**ELF verification follow-up in #6** — Jammy readelf 2.38 misinterprets the three sectionless sharun copies and exits zero with diagnostics. Reproduced locally. The audit now checks their load segments plus dash and uruntime with objdump, rejecting any interpreter or dynamic section. All other ELFs go through readelf with stderr checked. Verified on both Jammy and Debian binutils. Also ran the complete image under Xvfb without FUSE, opening Debug log during simulated sharing, restarting, stopping and closing.
 
 ## Reproduce
 
