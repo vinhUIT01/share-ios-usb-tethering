@@ -20,6 +20,14 @@ jobs:
           python -m pip install ruff==0.17.8 mypy==2.5.0 bandit==1.9.4
       - run: ./appimage/bootstrap.sh
       - run: ./appimage/verify.sh
+      - name: Start without FUSE on musl and on older glibc
+        run: |
+          for distro in alpine:3.21 debian:bullseye-slim; do
+            docker run --rm --network none --user 65534:65534 --read-only \
+              --tmpfs /tmp:rw,exec --cap-drop ALL \
+              -v "$PWD/appimage/Share-iPhone-x86_64.AppImage:/share:ro" \
+              "$distro" /share --help | grep -F -- --cli
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: Share-iPhone-x86_64

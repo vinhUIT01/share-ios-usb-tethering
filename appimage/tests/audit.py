@@ -34,3 +34,14 @@ assert "not found" not in deps and "libudev.so.1 => /" in deps, deps
 for library in ("libusb-1.0", "libplist-", "libimobiledevice-", "libusbmuxd-"):
     assert any(str(backend) in line and library in line for line in deps.splitlines()), deps
 print(f"{count} ELF files, GLIBC max {'.'.join(map(str, max(versions)))}, RUNPATH and udev OK")
+# sharun must use the private loader even if the host happens to have Tk.
+subprocess.run([root / "usr/python/bin/python3", "-c", """
+from pathlib import Path
+import sys
+import tkinter
+lib = Path(sys.prefix) / "lib"
+maps = Path("/proc/self/maps").read_text()
+for name in ["libc.so.6", "libtk8.6.so", "libtcl8.6.so", "ld-linux-x86-64.so.2"]:
+    assert str(lib / name) in maps, name
+print("Python, glibc and Tk loaded from image")
+"""], check=True)

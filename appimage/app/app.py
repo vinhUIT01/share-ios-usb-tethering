@@ -163,9 +163,13 @@ class HelperClient:
                         return stage
                     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                         errors.append(f"extract từ AppImage lỗi: {exc}")
-                        self._clean_partial(stage)
+                        shutil.rmtree(stage, ignore_errors=True)
+                        continue  # Never fall through to a read from a live FUSE mount.
                 elif appimage:
                     errors.append(f"APPIMAGE không dùng được (thiếu file/+x): {appimage}")
+                    if appdir:
+                        shutil.rmtree(stage, ignore_errors=True)
+                        continue
                 try:
                     self._stage_via_copy(stage)
                     self._verify_stage(stage)
@@ -175,15 +179,6 @@ class HelperClient:
                     errors.append(f"copy từ AppDir lỗi: {exc}")
                     shutil.rmtree(stage, ignore_errors=True)
             raise RuntimeError("; ".join(errors))
-
-    @staticmethod
-    def _clean_partial(stage: Path) -> None:
-        for name in ("backend", "python", "extract", "helper.py"):
-            target = stage / name
-            if target.is_dir() and not target.is_symlink():
-                shutil.rmtree(target, ignore_errors=True)
-            elif target.exists() or target.is_symlink():
-                target.unlink(missing_ok=True)
 
     def _stage_via_extract(self, appimage: Path, stage: Path) -> None:
         """Extract backend+python+helper straight from the AppImage file.
@@ -199,7 +194,7 @@ class HelperClient:
                          "LD_LIBRARY_PATH", "LD_PRELOAD")
             and not k.startswith("PYTHON")
         }
-        for pattern in ("usr/backend/*", "usr/python/*", "usr/share/ios-tether/*"):
+        for pattern in ("usr/backend/**", "usr/python/**", "usr/share/ios-tether/**"):
             proc = subprocess.run(
                 [str(appimage), "--appimage-extract", pattern],
                 cwd=work, env=env, stdout=subprocess.DEVNULL,
@@ -210,7 +205,7 @@ class HelperClient:
                     f"--appimage-extract {pattern} rc={proc.returncode}: "
                     f"{(proc.stderr or '').strip()[:200]}"
                 )
-        root = work / "squashfs-root" / "usr"
+        root = work / "AppDir" / "usr"
         os.rename(root / "backend", stage / "backend")
         os.rename(root / "python", stage / "python")
         os.rename(root / "share" / "ios-tether" / "helper.py", stage / "helper.py")
@@ -224,7 +219,11 @@ class HelperClient:
         for name in ("usbmuxd", "dnsmasq"):
             for cand in (src_backend / "bin" / name, src_backend / "sbin" / name):
                 if cand.exists():
-                    self._copy_file(cand, dst_backend / "bin" / name)
+                    dest = dst_backend / "bin" / name
+                    if cand.is_symlink():
+                        dest.symlink_to(os.readlink(cand))
+                    else:
+                        self._copy_file(cand, dest)
                     break
         src_lib = src_backend / "lib"
         if src_lib.is_dir():
@@ -575,6 +574,31 @@ def _ascii_text(text: str) -> str:
     return text.encode("ascii", "replace").decode("ascii")
 
 
+def _tty_foreground(group: int) -> None:
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTTOU})
+    try:
+        os.tcsetpgrp(0, group)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
+def _cli_foreground() -> int | None:
+    # A terminal sends Ctrl+C to the entire foreground group. In extraction
+    # mode that kills uruntime's cleanup supervisor and also delivers SIGINT
+    # twice to Python (once directly and once forwarded by the launcher).
+    if os.environ.get("APPIMAGE") and os.isatty(0):
+        group = os.getpgrp()
+        try:
+            if group != os.getpid() and os.tcgetpgrp(0) == group:
+                os.setpgrp()
+                _tty_foreground(os.getpgrp())
+                return group
+        except OSError:
+            # SSH without job control may expose a tty we do not control.
+            pass
+    return None
+
+
 def run_cli(uplink: str, tailscale: bool, dry_run: bool, ascii_only: bool = False) -> int:
     """Headless foreground mode: start sharing, Ctrl+C stops + cleans up."""
     def output(text: str, *, error: bool = False) -> None:
@@ -583,18 +607,24 @@ def run_cli(uplink: str, tailscale: bool, dry_run: bool, ascii_only: bool = Fals
 
     events: queue.Queue[dict[str, Any]] = queue.Queue()
     client = HelperClient(events, dry_run=dry_run)
-    client.stage_async()
+    stopping = False
 
-    def _sigterm(_signum: int, _frame: Any) -> None:
-        raise KeyboardInterrupt
+    def request_stop(_signum: int, _frame: Any) -> None:
+        nonlocal stopping
+        stopping = True
 
-    signal.signal(signal.SIGTERM, _sigterm)
+    signal.signal(signal.SIGTERM, request_stop)
+    signal.signal(signal.SIGINT, request_stop)
+    foreground = _cli_foreground()
     rc = 0
     try:
         client.send({"cmd": "start", "uplink": uplink, "tailscale": tailscale})
         output("Đang share. Ctrl+C để dừng và dọn dẹp.")
-        while True:
-            obj = events.get()
+        while not stopping:
+            try:
+                obj = events.get(timeout=0.15)
+            except queue.Empty:
+                continue
             event = obj.get("event")
             if event == "log":
                 output(str(obj.get("msg", "")))
@@ -610,13 +640,18 @@ def run_cli(uplink: str, tailscale: bool, dry_run: bool, ascii_only: bool = Fals
                 output(f"Helper đã thoát (rc={obj.get('rc')}).")
                 rc = 1
                 break
-    except KeyboardInterrupt:
-        output("\nĐang dừng, dọn dẹp...")
+        if stopping:
+            output("\nĐang dừng, dọn dẹp...")
     except (OSError, RuntimeError) as exc:
         output(f"Lỗi: {exc}", error=True)
         rc = 1
     finally:
         client.shutdown()
+        if foreground is not None:
+            try:
+                _tty_foreground(foreground)
+            except OSError:
+                pass  # Terminal already closed.
     return rc
 
 

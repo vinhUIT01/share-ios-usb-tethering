@@ -24,18 +24,21 @@ for pair in libplist:978fe42 libimobiledevice-glue:864943c libusbmuxd:9e277ff \
 done
 fetch dnsmasq-2.91.tar.gz https://deb.debian.org/debian/pool/main/d/dnsmasq/dnsmasq_2.91.orig.tar.gz
 fetch pbs-stripped.tar.gz 'https://github.com/astral-sh/python-build-standalone/releases/download/20251209/cpython-3.12.12%2B20251209-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz'
-fetch appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-fetch runtime https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+uruntime=https://github.com/VHSgunzo/uruntime/releases/download/v0.8.5
+fetch uruntime-appimage-dwarfs-x86_64 "$uruntime/uruntime-appimage-dwarfs-x86_64"
+fetch uruntime-lite "$uruntime/uruntime-appimage-dwarfs-lite-x86_64"
+fetch helper.tar 'https://github.com/pkgforge-dev/Anylinux-sharun/releases/download/3.12.1/sharun%2Bhelper-libs-x86_64.tar'
+fetch Anylinux-sharun-LICENSE https://raw.githubusercontent.com/pkgforge-dev/Anylinux-sharun/3.12.1/LICENSE
+fetch uruntime-LICENSE https://raw.githubusercontent.com/VHSgunzo/uruntime/v0.8.5/LICENSE
+fetch libc.deb https://archive.ubuntu.com/ubuntu/pool/main/g/glibc/libc6_2.35-0ubuntu3.19_amd64.deb
 sha256sum -c "$root/sources.sha256"
 for name in libplist libimobiledevice-glue libusbmuxd libtatsu libimobiledevice usbmuxd libusb dnsmasq-2.91; do
   dir="$root/src/$name"
   mkdir -p "$dir"
   tar --strip-components=1 -xzf "$name.tar.gz" -C "$dir"
 done
-chmod +x appimagetool runtime
-cd ..
-downloads/appimagetool --appimage-extract >/dev/null
-cd ..
+chmod +x uruntime-appimage-dwarfs-x86_64
+cd "$root"
 ./build-libusb.sh
 ./build-stack.sh
 ./build-dnsmasq.sh

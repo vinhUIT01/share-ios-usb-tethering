@@ -821,6 +821,8 @@ def main(argv: list[str] | None = None) -> int:
     if not dry and os.geteuid() != 0:
         stdout_emit({"event": "log", "msg": "Helper phải chạy root (qua pkexec)."})
         return 2
+    # The CLI owns terminal interrupts. It sends quit or closes the pipe.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     helper = Helper(Path(args.backend), Path(args.runtime), dry_run=dry)
     helper.log("Helper sẵn sàng." + (" [dry-run]" if dry else ""))
     helper.set_state("IDLE")
