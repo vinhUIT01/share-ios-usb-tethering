@@ -129,8 +129,7 @@ def find_iphone_ifaces(sysfs_net: Path = Path("/sys/class/net")) -> tuple[str | 
     bConfigurationValue 5, bInterfaceNumber 02 = real data, 04 = aux.
     Never hardcode bus/port (changes with the USB socket used).
     """
-    real: str | None = None
-    aux: str | None = None
+    devices: dict[Path, dict[str, str]] = {}
     try:
         entries = sorted(sysfs_net.iterdir())
     except OSError:
@@ -150,19 +149,27 @@ def find_iphone_ifaces(sysfs_net: Path = Path("/sys/class/net")) -> tuple[str | 
         # idVendor / bConfigurationValue live on the parent USB device.
         vendor = ""
         config = ""
-        resolved = device.resolve()  # symlink: textual .parent is wrong tree
+        try:
+            resolved = device.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue  # Unplug between listing the link and resolving it.
         for parent in (resolved, resolved.parent, resolved.parent.parent):
-            vendor = vendor or _read_text(parent / "idVendor")
-            config = config or _read_text(parent / "bConfigurationValue")
+            vendor = _read_text(parent / "idVendor")
+            if vendor:
+                config = _read_text(parent / "bConfigurationValue")
+                break
         if vendor.lower() != APPLE_VENDOR:
             continue
         if config != "5":
             continue
-        if iface_num == "02":
-            real = entry.name
-        elif iface_num == "04":
-            aux = entry.name
-    return real, aux
+        if iface_num in ("02", "04"):
+            devices.setdefault(parent, {})[iface_num] = entry.name
+    # Pair both functions on one physical device. An unrelated Apple device
+    # must never become unmanaged because of directory iteration order.
+    for pair in devices.values():
+        if "02" in pair:
+            return pair["02"], pair.get("04")
+    return None, None
 
 
 def parse_lease_ip(lease_text: str, base: int | None = None) -> str | None:
@@ -457,50 +464,8 @@ class Helper:
             "Nếu cắm sẵn từ trước mà chờ lâu, rút cáp ra cắm lại. "
             "Đang chờ interface :5.2..."
         )
-        wait_started = time.monotonic()
-        deadline = wait_started + (2.0 if self.dry_run else 90.0)
-        last_diag = 0.0
-        prompted = False
-        while True:
-            if self._cancel.is_set():
-                raise _StartAborted("Đã hủy khi chờ iPhone.")
-            if self.dry_run:
-                self.iface, self.aux = "enxFAKE0000002", "enxFAKE0000004"
-                break
-            self.iface, self.aux = find_iphone_ifaces()
-            if self.iface:
-                break
-            if self._usbmuxd is not None and self._usbmuxd.poll() is not None:
-                raise _StartAborted("usbmuxd đóng gói đã thoát sớm (log ở trên).")
-            now = time.monotonic()
-            # Device plugged in before Start sits in config 4 and vendor
-            # GET_MODE times out (live log 2026-12-12); the proven manual
-            # script replugs after usbmuxd starts. Only prompt for a physical replug.
-            if not prompted and now - wait_started >= 3.0:
-                prompted = True
-                device = self._find_apple_initial_device()
-                if device is not None:
-                    self.emit({"event": "replug"})
-                    # Neon cycle 3: authorized toggle is NO-GO (no udev
-                    # add/remove, EP0 may be hung). Physical replug only.
-                    self.log(
-                        f"iPhone còn initial mode ({device.name}): "
-                        "mở khóa máy rồi RÚT CÁP RA CẮM LẠI ngay lúc này."
-                    )
-            if now - last_diag >= 5.0:
-                last_diag = now
-                self.log(f"Đang chờ cdc_ncm... Apple USB: {self._apple_usb_summary()}")
-            if now > deadline:
-                dmesg = r.run(["dmesg", "--time-format", "iso"]).stdout
-                hits = [ln for ln in dmesg.splitlines()
-                        if "cdc_ncm" in ln or "05ac" in ln or "usb " in ln.lower()]
-                for ln in hits[-5:]:
-                    self.log(f"[dmesg] {ln.strip()}")
-                raise _StartAborted(
-                    "90 giây chưa thấy interface cdc_ncm của iPhone "
-                    "(kiểm tra cáp/Trust, lsusb -t phải thấy Driver=cdc_ncm)."
-                )
-            self._pause(0.5)
+        self._wait_for_iphone()
+        assert self.iface is not None
         self.log(f"Interface thật: {self.iface} | phụ: {self.aux or 'không có'}")
         iface = self.iface
 
@@ -572,6 +537,52 @@ class Helper:
             raise _StartAborted("dnsmasq đóng gói đã thoát sớm (log ở trên).")
         self._flap(iface)
         self.log("Đang chờ iPhone xin DHCP...")
+
+    def _wait_for_iphone(self) -> None:
+        wait_started = time.monotonic()
+        deadline = wait_started + (2.0 if self.dry_run else 90.0)
+        last_diag = 0.0
+        prompted = False
+        while True:
+            if self._cancel.is_set():
+                raise _StartAborted("Đã hủy khi chờ iPhone.")
+            if self.dry_run:
+                self.iface, self.aux = "enxFAKE0000002", "enxFAKE0000004"
+                break
+            self.iface, self.aux = find_iphone_ifaces()
+            if self.iface:
+                break
+            if self._usbmuxd is not None and self._usbmuxd.poll() is not None:
+                raise _StartAborted("usbmuxd đóng gói đã thoát sớm (log ở trên).")
+            now = time.monotonic()
+            # Device plugged in before Start sits in config 4 and vendor
+            # GET_MODE times out (live log 2026-12-12); the proven manual
+            # script replugs after usbmuxd starts. Only prompt for a physical replug.
+            if not prompted and now - wait_started >= 3.0:
+                device = self._find_apple_initial_device()
+                if device is not None:
+                    prompted = True
+                    self.emit({"event": "replug"})
+                    # Neon cycle 3: authorized toggle is NO-GO (no udev
+                    # add/remove, EP0 may be hung). Physical replug only.
+                    self.log(
+                        f"iPhone còn initial mode ({device.name}): "
+                        "mở khóa máy rồi RÚT CÁP RA CẮM LẠI ngay lúc này."
+                    )
+            if now - last_diag >= 5.0:
+                last_diag = now
+                self.log(f"Đang chờ cdc_ncm... Apple USB: {self._apple_usb_summary()}")
+            if now > deadline:
+                dmesg = self.runner.run(["dmesg", "--time-format", "iso"]).stdout
+                hits = [ln for ln in dmesg.splitlines()
+                        if "cdc_ncm" in ln or "05ac" in ln or "usb " in ln.lower()]
+                for ln in hits[-5:]:
+                    self.log(f"[dmesg] {ln.strip()}")
+                raise _StartAborted(
+                    "90 giây chưa thấy interface cdc_ncm của iPhone "
+                    "(kiểm tra cáp/Trust, lsusb -t phải thấy Driver=cdc_ncm)."
+                )
+            self._pause(0.5)
 
     def _detect_uplink(self, choice: str) -> str | None:
         if choice and choice != "auto":
@@ -688,6 +699,7 @@ class Helper:
     def _monitor_loop(self) -> None:
         flap_at = time.monotonic() + 20.0
         flapped = False
+        missing = 0
         while self.state == "RUNNING" and not self._cancel.is_set():
             if self._cancel.wait(0.05 if self.dry_run else 2.0):
                 break
@@ -701,6 +713,15 @@ class Helper:
                 if proc is not None and proc.poll() is not None:
                     raise _StartAborted(f"{name} đã thoát (rc={proc.returncode}).")
             if self.iface:
+                if not (Path("/sys/class/net") / self.iface).exists():
+                    missing += 1
+                    if self.client_ip:
+                        self.client_ip = None
+                        self._report_state()
+                    if missing >= 3:
+                        raise _StartAborted("Mất kết nối USB. Cắm lại iPhone rồi bấm Start.")
+                    continue
+                missing = 0
                 self._ensure_gateway_ip(self.iface)
             lease = _read_text(self.runtime_dir / "dnsmasq.leases")
             ip = parse_lease_ip(lease, self._subnet_base)

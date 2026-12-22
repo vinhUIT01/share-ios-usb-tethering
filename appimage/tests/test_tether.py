@@ -55,8 +55,8 @@ class TestParsing(unittest.TestCase):
                 dev = net / name / "device"
                 dev.mkdir(parents=True)
                 (dev / "bInterfaceNumber").write_text(num)
-                (dev.parent / "idVendor").write_text("05ac")
-                (dev.parent / "bConfigurationValue").write_text("5")
+                (net / "idVendor").write_text("05ac")
+                (net / "bConfigurationValue").write_text("5")
                 drv = Path(tmp) / ("cdc_ncm" if name.startswith("enx") else "iwlwifi")
                 drv.mkdir(exist_ok=True)
                 (dev / "driver").symlink_to(drv)
@@ -88,6 +88,17 @@ class TestParsing(unittest.TestCase):
             self.assertEqual(aux, "enxAUX")
             (net / "enxLAN").mkdir()
             self.assertEqual(gui.list_uplinks(net), ["enxLAN"])
+            # An auxiliary interface on a second phone must not be paired
+            # with the first phone's data interface.
+            (net / "enxAUX" / "device").unlink()
+            other = root / "devices" / "other"
+            other.mkdir()
+            (other / "idVendor").write_text("05ac")
+            (other / "bConfigurationValue").write_text("5")
+            (other / "bInterfaceNumber").write_text("04")
+            (other / "driver").symlink_to(drv)
+            (net / "enxAUX" / "device").symlink_to(other)
+            self.assertEqual(helper_mod.find_iphone_ifaces(net), ("enxREAL", None))
             (usb / "bConfigurationValue").unlink()
             self.assertEqual(helper_mod.find_iphone_ifaces(net), (None, None))
 

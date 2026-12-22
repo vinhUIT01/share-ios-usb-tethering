@@ -8,20 +8,20 @@ hay thao tác ghi `authorized` trong các bản thử trước đây.
 
 ### Kết quả cục bộ
 
-- AppImage DwarFS 16.416.333 byte. SHA256
-  `0b2b1a4cfcf944ee20be62284b7fd234f23e898fb18ae6391394da448feacd18`.
+- AppImage DwarFS 16.418.445 byte. SHA256
+  `a68af77df2a93be2af0ef930fe89b13a2177a901ca2a24e52f5553dc6fa25af5`.
   Dùng tệp .sha256 đi kèm cho từng bản build trên Actions.
 - Self-check trước đóng gói và sau giải nén đều đạt. Đã kiểm tra 41
   ELF, GLIBC cao nhất 2.35, RUNPATH và libudev từ host. Python, Tk và
   glibc riêng được xác nhận qua /proc/self/maps. Không strip Python.
 - Ruff, mypy strict trên 12 tệp Python, ShellCheck mức warning đều đạt.
-  Bandit trên ứng dụng có 0 Medium, 0 High. 25 unit/integration test đạt.
+  Bandit trên ứng dụng có 0 Medium, 0 High. 30 unit/integration test đạt.
 - GUI chạy bằng Python và mã trong gói dưới Xvfb. 20 vòng Start →
   RUNNING → Restart → Kill, một helper. Từ vòng 5 đến vòng 20 RSS GUI
-  39.284 → 39.292 KiB, FD 10 → 10, luồng 3 → 3. Bài đo riêng cho
-  client và helper cộng lại 59.284 → 59.304 KiB, FD 10 → 10, luồng 3 → 3.
+  38.384 → 38.388 KiB, FD 10 → 10, luồng 3 → 3. Bài đo riêng cho
+  client và helper cộng lại 59.188 → 59.196 KiB, FD 10 → 10, luồng 3 → 3.
 - Đẩy 50.000 dòng vào khung Debug log, RSS ở 10.000 và 50.000 dòng
-  đều 39.552 KiB. Copy Log khớp đúng 2.000 dòng cuối. Đã thử tắt cuộn,
+  đều 38.652 KiB. Copy Log khớp đúng 2.000 dòng cuối. Đã thử tắt cuộn,
   chọn uplink, bật Tailscale, Escape, Kill và đóng cửa sổ. SIGKILL GUI
   khi RUNNING khiến helper thoát qua EOF với mã 0, xóa stage và được thu hồi.
 - Tk cũ không có Xft nên một số chữ tiếng Việt trong ảnh chụp Xvfb
@@ -37,6 +37,14 @@ hay thao tác ghi `authorized` trong các bản thử trước đây.
   cả log và PTY chứa đúng “THÀNH CÔNG: iPhone nhận IP 10.42.0.26”
   trong ba trường hợp C.UTF-8, C và không đặt locale. Đã tắt cơ chế
   tự chuyển locale và UTF-8 của Python trong bài thử.
+
+- Thử riêng tmux 3.5a với AppImage thật, không có DISPLAY. Đọc đúng
+  thông báo DHCP mô phỏng có dấu và không còn thư mục tạm sau Ctrl+C.
+- Đã chạy Python, dnsmasq và usbmuxd từ stage 0700, thư mục làm việc
+  `/`, chỉ đặt PATH và LANG=C. Qua bài kiểm tra EOF sau lease mô phỏng.
+  Cũng đã kiểm tra tín hiệu dừng trong lúc giải nén, trường hợp thiết bị
+  đến muộn, nhắc cắm lại sau 3 giây và báo mất USB sau ba lần kiểm tra.
+  Đây là kiểm thử môi trường tối giản và sysfs giả. Chưa chạy pkexec thật.
 
 ### Checklist nghiệm thu trên máy thật
 

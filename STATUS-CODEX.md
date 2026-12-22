@@ -2,7 +2,7 @@
 
 ## Resume here
 
-Base `698712a` (v3.6). Read the handoff, README, test report, Neon decisions and manual baseline. Reviewed the code. Fetched and merged amendment b710275. All five chunks implemented. PRs #1–4 passed both push and pull-request Actions checks. Final branch `codex/window` verified locally for PR against `codex/helper-stability`. Next check the final Actions job and artifact, then have Muse review and merge in order and run the [hardware checklist](appimage/TEST-REPORT.md). Muse reviews and merges each PR in stack order after checks pass. No signing, credentials or hardware required for dry-run tests.
+Base `698712a` (v3.6). Read the handoff, README, test report, Neon decisions and manual baseline. Reviewed the code. Fetched and merged amendment b710275. Six chunks ready. First five PRs have green push and pull-request Actions checks. Latest branch `codex/session-checks` targets `codex/window`. Resume with the latest Actions run for that branch, confirm the image and its matching checksum, then review and merge in stack order. Keep each following branch based on its predecessor until the predecessor is merged. Recheck the final merge on main. The [hardware checklist](appimage/TEST-REPORT.md) remains open. Muse reviews and merges each PR in stack order after checks pass. No signing, credentials or hardware required for dry-run tests.
 
 ## Design and review order
 
@@ -11,6 +11,7 @@ Base `698712a` (v3.6). Read the handoff, README, test report, Neon decisions and
 3. **AnyLinux amendment.** Adopt sharun, static dash, uruntime and DwarFS. Keep the host loader for usbmuxd. See [measured compatibility limits](appimage/ANYLINUX.md).
 4. **Lifecycle and networking.** Serialize cancellation, restart, EOF and shutdown. Join monitors and reap children before releasing the stage. Keep one helper across Kill. Test failed starts, stale leases, optional NM, occupied subnets and restoration. Remove the dormant authorized writer. Keep physical replug guidance after three seconds. Keep mode 3 in the root helper, usbmuxd -f -v without privilege drop, dynamic resolved sysfs detection, snapshot ownership, systemd/udev restore, DHCP-only root dnsmasq, custom chain jumps, both uplinks and forwarding/Tailscale snapshots. Extract one pattern at a time before pkexec and never copy from live FUSE.
 5. **Window and debug log.** One compact connection view with four status values, a short next action, uplink and Tailscale options, Start/Restart/Kill. Separate debug view with read-only fixed-width text, autoscroll, Copy Log and a 2,000-line bound. Surface both child streams and filter libusb debug. Verify actual state transitions, keyboard use and cleanup under Xvfb. Update README, measured test report and hardware checklist.
+6. **Additional lifecycle verification.** Exercise the real staged Python and backend with no inherited loader or AppImage variables and a different working directory. Prove Ctrl+C during staging cannot start an elevated helper afterwards, explicitly test the three-second replug prompt, and handle disappearing devices and malformed sysfs paths.
 
 ## Toolkit decision
 
@@ -34,3 +35,9 @@ Run ruff, strict mypy, Bandit (no medium/high), ShellCheck warning, all unit tes
 4. Stability • 25 tests and complete local gate passed, including real SIGKILL of Xvfb GUI and both pipes closed. The helper exited with status 0, the stage disappeared, and the supervisor reaped the helper. Single session worker owns setup, monitoring and cleanup. Added host session lock, scoped stale-child recovery, child log streaming, firewall error rollback, lease filtering and subnet overlap checks. Cycles 57,492 → 57,504 KiB, FD 10 → 10, threads 3 → 3. Image 16,353,630 bytes, GLIBC 2.35, SHA256 `7ff698f79cbcab9bd5eb68e0b40a8a69cbb4219598d9b2c012875bac14f02aab`.
 
 5. Window • separate debug view, Xft, keyboard and clipboard checks. Local verification passed. 25 tests plus GUI, crash and screen demos, 12 Python files under strict mypy. GUI 20 cycles with RSS +8 KiB, 10 FD and 3 threads, 50k lines with no RSS growth from 10k to 50k. Image 16,416,333 bytes, 41 ELF files, GLIBC 2.35, SHA256 `0b2b1a4cfcf944ee20be62284b7fd234f23e898fb18ae6391394da448feacd18`. Use the matched checksum from each Actions artifact for that build.
+
+6. Session checks • all 30 tests and the full local gate passed. Includes SIGINT during staging, a minimal PATH and LANG=C from /, cancellation while waiting, late replug prompts, multiple USB devices, and sustained unplug detection. tmux 3.5a also showed the correct UTF-8 dry-run lease and cleaned up on Ctrl+C. Final client and helper RSS was 59,188 → 59,196 KiB. GUI 38,384 → 38,388 KiB, FD 10 → 10, threads 3 → 3, 50k log flood flat after 10k. 16,418,445 bytes, 41 ELF files, GLIBC 2.35, local SHA256 `a68af77df2a93be2af0ef930fe89b13a2177a901ca2a24e52f5553dc6fa25af5`. The CI build has its own checksum.
+
+## Reproduce
+
+From a clean checkout follow the README build section. In the original Cloud checkout with the existing build tools, run `cd appimage && . buildtools/env && ./package.sh && ./verify.sh`. Local artifacts and logs are ignored by Git. No real iPhone, FUSE namespace mount, external SSH host, polkit agent or live firewall changes were available for testing.

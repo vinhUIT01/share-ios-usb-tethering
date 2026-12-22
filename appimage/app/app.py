@@ -133,7 +133,10 @@ class HelperClient:
             if self._closed.is_set():
                 raise RuntimeError("Ứng dụng đã đóng.")
             if self.stage_dir is not None:
-                return self.stage_dir
+                if (self.stage_dir / "helper.py").is_file():
+                    return self.stage_dir
+                # A helper which lost its client may have removed the stage.
+                self.stage_dir = None
             errors: list[str] = []
             appdir = os.environ.get("APPDIR", "")
             if appdir:
@@ -478,6 +481,11 @@ def run_cli(uplink: str, tailscale: bool, dry_run: bool, ascii_only: bool = Fals
     foreground = _cli_foreground()
     rc = 0
     try:
+        # Extraction can take seconds. Never ask for elevation after a stop
+        # signal received while the backend was still being prepared.
+        client._stage()
+        if stopping:
+            return 0
         client.send({"cmd": "start", "uplink": uplink, "tailscale": tailscale})
         output("Đang share. Ctrl+C để dừng và dọn dẹp.")
         while not stopping:

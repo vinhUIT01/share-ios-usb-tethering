@@ -20,7 +20,7 @@ python3 tests/audit.py
 "$APPDIR/usr/backend/bin/usbmuxd" --help >/dev/null
 "$APPDIR/usr/backend/bin/dnsmasq" --version >/dev/null
 env -u DISPLAY "$APPDIR/AppRun" --help
-"$py" -m unittest discover tests -v
+timeout 120 "$py" -m unittest discover tests -v
 timeout 90 xvfb-run -a "$py" tests/test_gui_xvfb.py
 timeout 45 xvfb-run -a "$py" tests/gui_crash.py
 timeout 120 "$py" tests/cli_screen.py

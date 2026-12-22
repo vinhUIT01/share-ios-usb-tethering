@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import queue
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -156,3 +157,85 @@ class Session(unittest.TestCase):
             client.shutdown()
         self.assertFalse(list(self.root.glob("ios-tether-*")))
         self.assertIsNone(client._stage_thread)
+
+    def test_prompt_after_three_seconds_and_late_detection(self) -> None:
+        self.h.dry_run = False
+        device = self.root / "phone"
+        device.mkdir()
+        authorized = device / "authorized"
+        authorized.write_text("1")
+        with (patch("helper.find_iphone_ifaces",
+                    side_effect=[(None, None)] * 4 + [("usbData", "usbAux")]),
+              patch("helper.time.monotonic", side_effect=[0, 2.99, 3.0, 3.5, 4.0]),
+              patch.object(self.h, "_pause"),
+              patch.object(self.h, "_find_apple_initial_device",
+                           side_effect=[None, device]) as initial):
+            self.h._wait_for_iphone()
+        self.assertEqual(initial.call_count, 2)
+        self.assertEqual(authorized.read_text(), "1")
+        self.assertEqual(self.h.iface, "usbData")
+        self.assertEqual(sum(e.get("event") == "replug" for e in self.events), 1)
+        self.assertTrue(any("RÚT CÁP RA CẮM LẠI" in e.get("msg", "") for e in self.events))
+
+    def test_cancel_while_waiting_for_usb(self) -> None:
+        self.h.dry_run = False
+        with (patch("helper.find_iphone_ifaces", return_value=(None, None)),
+              patch.object(self.h, "_pause", side_effect=lambda _: self.h._cancel.set()),
+              self.assertRaisesRegex(helper._StartAborted, "Đã hủy")):
+            self.h._wait_for_iphone()
+        self.assertIsNone(self.h.iface)
+        self.assertFalse(self.h.runner.recorded)
+
+    def test_unplug_clears_lease_and_stops_after_grace_period(self) -> None:
+        self.h.dry_run = False
+        self.h.iface = "missing-test"
+        self.h.client_ip = "10.42.0.30"
+        self.h.state = "RUNNING"
+        with (patch.object(self.h._cancel, "wait", return_value=False) as pause,
+              patch.object(Path, "exists", return_value=False),
+              self.assertRaisesRegex(helper._StartAborted, "Mất kết nối USB")):
+            self.h._monitor_loop()
+        self.assertEqual(pause.call_count, 3)
+        self.assertIsNone(self.h.client_ip)
+        self.assertIsNone(self.events[-1]["client_ip"])
+
+    def test_sanitized_staged_helper(self) -> None:
+        if not os.environ.get("APPIMAGE"):
+            self.skipTest("run verify.sh with a packaged image")
+        client = app.HelperClient(queue.Queue(), dry_run=True)
+        self.addCleanup(client.shutdown)
+        with patch.dict(os.environ, APPDIR="/missing", XDG_RUNTIME_DIR=str(self.root)):
+            stage = client._stage()
+        self.assertEqual(stage.stat().st_mode & 0o777, 0o700)
+        # Simulate pkexec's environment reset without granting any privilege.
+        env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C"}
+        for binary, option in [("usbmuxd", "--help"), ("dnsmasq", "--version")]:
+            subprocess.run([stage / "backend/bin" / binary, option],
+                           env=env, cwd="/", timeout=5, check=True, capture_output=True)
+        with subprocess.Popen(client._helper_argv(stage), env=env, cwd="/",
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+            assert proc.stdin and proc.stdout
+            proc.stdin.write(b'{"cmd":"start"}\n')
+            proc.stdin.flush()
+            self.assertTrue(any(b'"client_ip": "10.42.0.26"' in line for line in proc.stdout))
+            proc.stdin.close()
+            self.assertEqual(proc.wait(10), 0)
+        self.assertFalse(stage.exists())
+
+    def test_stop_during_stage_never_spawns_helper(self) -> None:
+        handlers: dict[int, object] = {}
+
+        def install(sig: int, fn: object) -> None:
+            handlers[sig] = fn
+
+        def interrupt() -> None:
+            stop = handlers[signal.SIGINT]
+            assert callable(stop)
+            stop(signal.SIGINT, None)
+
+        with (patch("signal.signal", install),
+              patch.object(app, "_cli_foreground", return_value=None),
+              patch.object(app.HelperClient, "_stage", side_effect=interrupt),
+              patch.object(app.HelperClient, "send") as send):
+            self.assertEqual(app.run_cli("auto", False, True), 0)
+            send.assert_not_called()
