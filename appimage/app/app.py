@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
 import json
 import os
 import queue
@@ -98,6 +99,7 @@ class HelperClient:
         self.stage_dir: Path | None = None
         self._reader: threading.Thread | None = None
         self._stage_lock = threading.Lock()
+        self._closed = threading.Event()
         self._stage_thread: threading.Thread | None = None
 
     # -- staging ---------------------------------------------------------
@@ -124,6 +126,8 @@ class HelperClient:
 
     def _stage(self) -> Path:
         with self._stage_lock:
+            if self._closed.is_set():
+                raise RuntimeError("Ứng dụng đã đóng.")
             if self.stage_dir is not None:
                 return self.stage_dir
             errors: list[str] = []
@@ -152,8 +156,13 @@ class HelperClient:
                 except OSError as exc:
                     errors.append(f"tạo stage dir ở {parent} lỗi: {exc}")
                     continue
-                os.chmod(stage, 0o700)
-                (stage / "run").mkdir(exist_ok=True)
+                try:
+                    stage.chmod(0o700)
+                    (stage / "run").mkdir(mode=0o700)
+                except OSError as exc:
+                    errors.append(str(exc))
+                    shutil.rmtree(stage, ignore_errors=True)
+                    continue
                 appimage = os.environ.get("APPIMAGE")
                 if appimage and Path(appimage).is_file() and os.access(appimage, os.X_OK):
                     try:
@@ -175,7 +184,7 @@ class HelperClient:
                     self._verify_stage(stage)
                     self.stage_dir = stage
                     return stage
-                except (OSError, RuntimeError) as exc:
+                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                     errors.append(f"copy từ AppDir lỗi: {exc}")
                     shutil.rmtree(stage, ignore_errors=True)
             raise RuntimeError("; ".join(errors))
@@ -195,6 +204,8 @@ class HelperClient:
             and not k.startswith("PYTHON")
         }
         for pattern in ("usr/backend/**", "usr/python/**", "usr/share/ios-tether/**"):
+            if self._closed.is_set():
+                raise RuntimeError("Ứng dụng đã đóng.")
             proc = subprocess.run(
                 [str(appimage), "--appimage-extract", pattern],
                 cwd=work, env=env, stdout=subprocess.DEVNULL,
@@ -331,6 +342,8 @@ class HelperClient:
     def ensure_started(self) -> None:
         if self.proc is not None and self.proc.poll() is None:
             return
+        if self.proc is not None:
+            self._close_pipes(self.proc)
         stage = self._stage()
         argv = self._helper_argv(stage)
         self.events.put({"event": "log", "msg": f"Khởi động helper: {' '.join(argv[:2])} ..."})
@@ -342,12 +355,11 @@ class HelperClient:
             encoding="utf-8", errors="replace",
             bufsize=1,
         )
-        self._reader = threading.Thread(target=self._read_loop, daemon=True)
+        self._reader = threading.Thread(target=self._read_loop, args=(self.proc,), daemon=True)
         self._reader.start()
 
-    def _read_loop(self) -> None:
-        proc = self.proc
-        if proc is None or proc.stdout is None:
+    def _read_loop(self, proc: subprocess.Popen[str]) -> None:
+        if proc.stdout is None:
             return
         for line in proc.stdout:
             line = line.strip()
@@ -358,10 +370,16 @@ class HelperClient:
             except ValueError:
                 obj = {"event": "log", "msg": line}
             if isinstance(obj, dict):
-                self.events.put(obj)
-        self.events.put({"event": "helper_exit", "rc": proc.poll()})
+                # Keep draining the child under log floods. State events must
+                # always get through, even when the UI is busy or closing.
+                if obj.get("event") != "log" or self.events.qsize() < MAX_LOG_LINES:
+                    self.events.put(obj)
+        self.events.put({"event": "helper_exit", "rc": proc.wait(), "pid": proc.pid})
 
     def send(self, cmd: dict[str, Any]) -> None:
+        if cmd["cmd"] == "stop" and (self.proc is None or self.proc.poll() is not None):
+            self.events.put({"event": "state", "state": "IDLE"})
+            return
         self.ensure_started()
         proc = self.proc
         if proc is None or proc.stdin is None:
@@ -369,29 +387,35 @@ class HelperClient:
         proc.stdin.write(json.dumps(cmd) + "\n")
         proc.stdin.flush()
 
-    def shutdown(self, timeout: float = 4.0) -> None:
+    def _close_pipes(self, proc: subprocess.Popen[str]) -> None:
+        if self._reader:
+            self._reader.join()
+            self._reader = None
+        for pipe in (proc.stdin, proc.stdout):
+            if pipe is not None:
+                with contextlib.suppress(OSError):
+                    pipe.close()
+
+    def shutdown(self, timeout: float = 30.0) -> None:
+        self._closed.set()
         proc = self.proc
-        if proc is not None and proc.poll() is None:
-            try:
-                if proc.stdin is not None:
+        if proc is not None:
+            if proc.stdin is not None and not proc.stdin.closed:
+                with contextlib.suppress(OSError):
                     proc.stdin.write(json.dumps({"cmd": "quit"}) + "\n")
-                    proc.stdin.flush()
                     proc.stdin.close()
-            except OSError:
-                pass
             try:
                 proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=2.0)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-            if proc.stdout is not None:
-                proc.stdout.close()
-        self.proc = None
+                # May still be waiting for authentication. A root helper can
+                # take longer to restore the host and cannot be killed by us.
+                with contextlib.suppress(PermissionError, ProcessLookupError):
+                    proc.terminate()
+                proc.wait()
+            self._close_pipes(proc)
+            self.proc = None
         if self._stage_thread is not None:
-            self._stage_thread.join(timeout=10.0)
+            self._stage_thread.join()
             self._stage_thread = None
         if self.stage_dir is not None:
             shutil.rmtree(self.stage_dir, ignore_errors=True)

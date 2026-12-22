@@ -1,0 +1,156 @@
+"""Linux lifecycle regressions. Child simulations never touch host network state."""
+from __future__ import annotations
+
+import os
+import queue
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+APP = Path(__file__).resolve().parents[1] / "app"
+sys.path.insert(0, str(APP))
+
+import app  # noqa: E402
+import helper  # noqa: E402
+
+
+class Session(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.events: list[dict] = []
+        self.h = helper.Helper(self.root, self.root / "run", self.events.append, dry_run=True)
+        self.addCleanup(self.h.handle, {"cmd": "quit"})
+
+    def test_subnet_rotation_and_expiry(self) -> None:
+        self.assertEqual(helper.choose_subnet_base("eth0 UP 10.42.0.4/24",
+                                                  "10.43.0.0/24 dev lan"), 44)
+        self.assertEqual(helper.choose_subnet_base("10.42.8.1/24", "0.0.0.0/0"), 42)
+        with self.assertRaises(helper._StartAborted):
+            helper.choose_subnet_base("", "10.0.0.0/8 dev vpn")
+        leases = "0 x 10.42.0.12\n1 x 10.43.0.20\n0 x 10.43.0.255"
+        self.assertIsNone(helper.parse_lease_ip(leases, 43))
+        self.assertEqual(helper.parse_lease_ip(leases + "\n0 x 10.43.0.77", 43), "10.43.0.77")
+
+    def test_cancel_during_start_and_join_before_restart(self) -> None:
+        entered = threading.Event()
+        cleanup = self.h.cleanup
+
+        def blocked(*_args: object) -> None:
+            entered.set()
+            self.h._pause(30)
+
+        with patch.object(self.h, "_do_start", blocked), patch.object(
+                self.h, "cleanup", wraps=cleanup) as restore:
+            for command in ("start", "restart", "stop"):
+                entered.clear()
+                self.h.handle({"cmd": command})
+                if command != "stop":
+                    self.assertTrue(entered.wait(3))
+            self.assertEqual(restore.call_count, 2)
+        self.assertFalse(any(e.get("state") == "RUNNING" for e in self.events))
+        self.assertIsNone(self.h._worker)
+        self.assertFalse(self.h.snapshot.taken)
+
+    def test_iptables_failure_restores_and_reports_error(self) -> None:
+        ok = self.h.runner.ok
+
+        def inject(args: list[str]) -> bool:
+            return False if "MASQUERADE" in args else ok(args)
+
+        with patch.object(self.h.runner, "ok", inject):
+            self.h.handle({"cmd": "start"})
+            assert self.h._worker
+            self.h._worker.join(timeout=2)
+        self.assertEqual(self.h.state, "ERROR")
+        cmds = [" ".join(cmd) for cmd in self.h.runner.recorded]
+        self.assertIn("sysctl -w net.ipv4.ip_forward=0", cmds)
+        self.assertIn("iptables -t nat -X IOS_TETHER_NAT", cmds)
+        self.assertIn("systemctl start usbmuxd.service", cmds)
+        self.assertFalse(self.h.snapshot.taken)
+        self.assertIsNone(self.h.iface)
+
+    def test_rotated_gateway_and_root_argv(self) -> None:
+        self.h._subnet_base = 45
+        self.h.take_snapshot()
+        self.h.snapshot.ip_forward = "1"
+        self.h.snapshot.tailscale_allow_lan = None
+        self.h.snapshot.lockdown_uid, self.h.snapshot.lockdown_gid = 42, 43
+        with patch.object(self.h, "_spawn_child", return_value=None) as spawn:
+            self.h._do_start("auto", True)
+        usb, dns = spawn.call_args_list
+        self.assertEqual(usb.kwargs["env"]["USBMUXD_DEFAULT_DEVICE_MODE"], "3")
+        self.assertEqual(usb.args[0][1:4], ["-f", "-v", "-P"])
+        self.assertNotIn("-U", usb.args[0])
+        for arg in ("--user=root", "--port=0", "--bind-interfaces", "--except-interface=lo",
+                    "--listen-address=10.45.0.1", "--dhcp-option=6,1.1.1.1,8.8.8.8",
+                    "--dhcp-range=10.45.0.10,10.45.0.254,255.255.255.0,1h"):
+            self.assertIn(arg, dns.args[0])
+        self.h.cleanup()
+        cmds = "\n".join(" ".join(c) for c in self.h.runner.recorded)
+        for uplink in ("tailscale0", "wlp0s20f3"):
+            self.assertIn(f"10.45.0.0/24 -o {uplink} -j MASQUERADE", cmds)
+            self.assertIn(f"IOS_TETHER_MANGLE -o {uplink}", cmds)
+        self.assertIn("ip addr del 10.45.0.1/24", cmds)
+        self.assertIn("chown -R 42:43", cmds)
+        self.assertNotIn("ip_forward=0", cmds)
+        self.assertNotIn("tailscale set", cmds)
+        self.assertIn("-I FORWARD 1 -j IOS_TETHER_FWD", cmds)
+
+    def test_missing_nm(self) -> None:
+        self.h.dry_run = False
+        self.h.iface = "fake"
+        with patch.object(helper.shutil, "which", return_value=None):
+            self.h._write_nm_conf()
+            self.h._nmcli("general", "reload")
+        self.assertFalse(self.h._nm_conf_written)
+        self.assertFalse(self.h.runner.recorded)
+
+    def test_children_stream_and_exit(self) -> None:
+        self.h.dry_run = False
+        for name in ("dnsmasq", "usbmuxd"):
+            proc = self.h._spawn_child([sys.executable, "-c",
+                r'import os; os.write(1,b"libusb: debug spam\n\xc4"); os.write(1,b"\x90\nfailed\n")'],
+                self.root / f"{name}.log")
+            assert proc
+            self.assertEqual(proc.wait(5), 0)
+        self.h.cleanup()
+        self.assertEqual([e["msg"] for e in self.events],
+                         ["[dnsmasq] Đ", "[dnsmasq] failed", "[usbmuxd] Đ", "[usbmuxd] failed"])
+        self.assertFalse(self.h._readers)
+
+    def test_eof_both_pipes_and_invalid_command(self) -> None:
+        with subprocess.Popen([sys.executable, APP / "helper.py", "--dry-run",
+                               "--backend", self.root, "--runtime", self.root / "run"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+            assert proc.stdin and proc.stdout
+            proc.stdin.write(b'[]\n{"cmd":"start"}\n')
+            proc.stdin.flush()
+            self.assertTrue(any(b'"RUNNING"' in line for line in proc.stdout))
+            proc.stdout.close()
+            proc.stdin.close()
+            self.assertEqual(proc.wait(5), 0)
+
+    def test_no_fuse_copy_after_extraction_failure(self) -> None:
+        client = app.HelperClient(queue.Queue(), dry_run=True)
+        with patch.dict(os.environ, APPIMAGE=sys.executable, APPDIR="/missing",
+                        HOME=str(self.root), XDG_RUNTIME_DIR=str(self.root)), \
+             patch.object(client, "_stage_via_extract", side_effect=OSError("bad image")), \
+             patch.object(client, "_stage_via_copy") as copy:
+            with self.assertRaises(RuntimeError):
+                client._stage()
+            copy.assert_not_called()
+        self.assertFalse(list(self.root.glob("ios-tether-*")))
+
+    def test_eager_stage_close(self) -> None:
+        client = app.HelperClient(queue.Queue(), dry_run=True)
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.root)):
+            client.stage_async()
+            time.sleep(0.01)
+            client.shutdown()
+        self.assertFalse(list(self.root.glob("ios-tether-*")))
+        self.assertIsNone(client._stage_thread)

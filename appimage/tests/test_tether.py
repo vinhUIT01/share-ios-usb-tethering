@@ -32,7 +32,7 @@ def wait_for(predicate, timeout=10.0, interval=0.05):  # type: ignore[no-untyped
 
 class TestParsing(unittest.TestCase):
     def test_lease_ip(self) -> None:
-        text = "1796280000 b2:70:2d:99:89:8c 10.42.0.26 iPhone 01:b2:70\n"
+        text = "0 b2:70:2d:99:89:8c 10.42.0.26 iPhone 01:b2:70\n"
         self.assertEqual(helper_mod.parse_lease_ip(text), "10.42.0.26")
         self.assertIsNone(helper_mod.parse_lease_ip(""))
         self.assertIsNone(helper_mod.parse_lease_ip("x y 192.168.1.5 z"))

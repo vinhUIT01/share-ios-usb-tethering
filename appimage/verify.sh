@@ -22,4 +22,5 @@ python3 tests/audit.py
 env -u DISPLAY "$APPDIR/AppRun" --help
 "$py" -m unittest discover tests -v
 xvfb-run -a "$py" tests/test_gui_xvfb.py
+timeout 45 xvfb-run -a "$py" tests/gui_crash.py
 timeout 120 "$py" tests/cli_screen.py

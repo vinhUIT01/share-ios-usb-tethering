@@ -17,9 +17,10 @@ All system state touched here is snapshotted and restored on cleanup.
 from __future__ import annotations
 
 import argparse
+import fcntl
+import ipaddress
 import json
 import os
-import pwd
 import re
 import shutil
 import signal
@@ -28,6 +29,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -45,8 +47,14 @@ Emit = Callable[[dict[str, Any]], None]
 
 
 def stdout_emit(obj: dict[str, Any]) -> None:
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
+    # The client may have closed both pipe ends. Dropping a diagnostic must
+    # never interrupt host restoration or cause an exit-time flush error.
+    try:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+    except BrokenPipeError:
+        with open(os.devnull, "w") as sink:
+            os.dup2(sink.fileno(), sys.stdout.fileno())
 
 
 @dataclass
@@ -73,12 +81,14 @@ class Runner:
         timeout: float = 15.0,
         env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        self.recorded.append(list(argv))
         if self.dry_run:
+            self.recorded.append(list(argv))
+            if len(self.recorded) > 1000:
+                del self.recorded[:500]
             return subprocess.CompletedProcess(argv, 0, stdout=self._fake_stdout(argv), stderr="")
         try:
             return subprocess.run(
-                argv, capture_output=True, encoding="utf-8", errors="replace",
+                argv, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
                 timeout=timeout, env=env, check=False
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
@@ -146,7 +156,7 @@ def find_iphone_ifaces(sysfs_net: Path = Path("/sys/class/net")) -> tuple[str | 
             config = config or _read_text(parent / "bConfigurationValue")
         if vendor.lower() != APPLE_VENDOR:
             continue
-        if config and config != "5":
+        if config != "5":
             continue
         if iface_num == "02":
             real = entry.name
@@ -155,28 +165,43 @@ def find_iphone_ifaces(sysfs_net: Path = Path("/sys/class/net")) -> tuple[str | 
     return real, aux
 
 
-def parse_lease_ip(lease_text: str) -> str | None:
-    """dnsmasq lease line: <expiry> <mac> <ip> <hostname> <client-id>."""
+def parse_lease_ip(lease_text: str, base: int | None = None) -> str | None:
+    """Return an unexpired dnsmasq lease in the selected DHCP pool."""
     for line in lease_text.splitlines():
         parts = line.split()
-        if len(parts) >= 3 and re.fullmatch(r"10\.(?:4[2-9])\.0\.\d{1,3}", parts[2]):
+        if len(parts) < 3 or not parts[0].isdecimal():
+            continue
+        if parts[0] != "0" and int(parts[0]) <= time.time():
+            continue
+        match = re.fullmatch(r"10\.(4[2-9])\.0\.([1-9]\d{0,2})", parts[2])
+        if match and (base is None or int(match[1]) == base) and 10 <= int(match[2]) <= 254:
             return parts[2]
     return None
 
 
 def choose_subnet_base(addr_text: str, route_text: str) -> int:
-    """First free 10.<42..49>.0.0/24 (auto-rotate on conflict)."""
-    used = addr_text + "\n" + route_text
+    """Skip overlapping routes, including broader prefixes but not default."""
+    networks = []
+    for word in (addr_text + " " + route_text).split():
+        if "." not in word:
+            continue
+        try:
+            net = ipaddress.IPv4Network(word, strict=False)
+        except ValueError:
+            continue
+        if net.prefixlen:
+            networks.append(net)
     for base in range(42, 50):
-        if f"10.{base}." not in used:
+        candidate = ipaddress.IPv4Network(f"10.{base}.0.0/24")
+        if not any(candidate.overlaps(net) for net in networks):
             return base
-    return 42
+    raise _StartAborted("Không còn subnet trống trong dải 10.42–10.49.0.0/24.")
 
 
 def parse_default_uplink(route_text: str, exclude: set[str]) -> str | None:
     for line in route_text.splitlines():
         parts = line.split()
-        if parts[:1] == ["default"] and "dev" in parts:
+        if parts[:1] == ["default"] and "dev" in parts[:-1]:
             dev = parts[parts.index("dev") + 1]
             if dev not in exclude:
                 return dev
@@ -193,7 +218,7 @@ class Helper:
     ) -> None:
         self.backend_dir = backend_dir
         self.runtime_dir = runtime_dir
-        self.emit = emit
+        self._emit = emit
         self.dry_run = dry_run
         self.runner = Runner(dry_run=dry_run, log=self.log)
         self.state = "IDLE"
@@ -206,11 +231,13 @@ class Helper:
         self._lock = threading.Lock()
         self._cancel = threading.Event()
         self._worker: threading.Thread | None = None
-        self._monitor: threading.Thread | None = None
+        self._readers: list[threading.Thread] = []
         self._usbmuxd: subprocess.Popen[bytes] | None = None
         self._dnsmasq: subprocess.Popen[bytes] | None = None
         self._changed_tailscale = False
         self._masked_usbmuxd = False
+        self._usbmuxd_started = False
+        self._gateway_added = False
         self._nm_conf_written = False
         self._chains_created = False
         self._subnet_base = 42
@@ -224,15 +251,22 @@ class Helper:
         return f"10.{self._subnet_base}.0.0/24"
 
     # -- events ---------------------------------------------------------
+    def emit(self, obj: dict[str, Any]) -> None:
+        with self._lock:
+            self._emit(obj)
+
     def log(self, msg: str) -> None:
         self.emit({"event": "log", "msg": msg})
 
     def set_state(self, state: str) -> None:
         self.state = state
+        self._report_state()
+
+    def _report_state(self) -> None:
         self.emit(
             {
                 "event": "state",
-                "state": state,
+                "state": self.state,
                 "iface": self.iface,
                 "aux": self.aux,
                 "client_ip": self.client_ip,
@@ -245,41 +279,63 @@ class Helper:
     def handle(self, cmd: dict[str, Any]) -> bool:
         """Handle one command. Return False when the helper should exit."""
         name = str(cmd.get("cmd", ""))
-        if name in ("start", "restart"):
-            uplink = str(cmd.get("uplink") or "auto")
-            tailscale = bool(cmd.get("tailscale", True))
-            self._spawn_worker(lambda: self._start_sequence(uplink, tailscale))
-        elif name == "stop":
-            self._cancel.set()
-            self._spawn_worker(self._stop_sequence)
-        elif name == "status":
-            self.set_state(self.state)
-        elif name == "quit":
-            self._cancel.set()
-            self.cleanup()
-            self.set_state("IDLE")
-            return False
-        else:
+        if name == "status":
+            self._report_state()
+            return True
+        if name not in ("start", "restart", "stop", "quit"):
             self.log(f"Lệnh không rõ: {name!r}")
+            return True
+
+        # One worker owns startup, monitoring AND its finally cleanup. Never
+        # clear its cancellation flag or reuse the snapshot before it exits.
+        if self._worker is not None:
+            self._cancel.set()
+            self._worker.join()
+            self._worker = None
+        if name in ("stop", "quit"):
+            self.set_state("IDLE")
+            return name == "stop"
+
+        self._cancel.clear()
+        self._worker = threading.Thread(
+            target=self._run_session,
+            args=(str(cmd.get("uplink") or "auto"), bool(cmd.get("tailscale", True))),
+        )
+        self._worker.start()
         return True
 
-    def _spawn_worker(self, fn: Callable[[], None]) -> None:
-        if self._worker is not None and self._worker.is_alive():
-            # Serialize: wait briefly for the previous sequence to notice cancel.
-            self._worker.join(timeout=3.0)
-        self._worker = threading.Thread(target=self._guard(fn), daemon=True)
-        self._worker.start()
+    def _pause(self, seconds: float) -> None:
+        if self._cancel.wait(seconds):
+            raise _StartAborted("Đã hủy phiên chia sẻ.")
 
-    def _guard(self, fn: Callable[[], None]) -> Callable[[], None]:
-        def run() -> None:
-            try:
-                fn()
-            except Exception as exc:  # noqa: BLE001 - helper must never die silently
-                self.log(f"Lỗi nội bộ: {exc!r}")
-                self.cleanup()
-                self.set_state("ERROR")
-
-        return run
+    def _run_session(self, uplink: str, tailscale: bool) -> None:
+        self.set_state("STARTING")
+        try:
+            # A second GUI/CLI must not clear the first one's host rules.
+            lock = None if self.dry_run else Path("/run/ios-tether.lock").open("a")
+            with lock if lock else nullcontext():
+                if lock:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError as exc:
+                        raise _StartAborted("Một phiên chia sẻ khác đang chạy.") from exc
+                self.take_snapshot()
+                try:
+                    self._pause(0)
+                    self._remove_chains()  # stale jumps after an interrupted run
+                    self._do_start(uplink, tailscale)
+                    self._pause(0)
+                    self.set_state("RUNNING")
+                    self._monitor_loop()
+                finally:
+                    self.set_state("STOPPING")
+                    self.cleanup()
+        except _StartAborted as exc:
+            self.log(str(exc))
+        except Exception as exc:
+            self.log(f"Lỗi nội bộ: {exc!r}")
+        if not self._cancel.is_set():
+            self.set_state("ERROR")
 
     # -- snapshot ---------------------------------------------------------
     def take_snapshot(self) -> None:
@@ -287,14 +343,20 @@ class Helper:
             return
         snap = Snapshot(taken=True)
         out = self.runner.run(["sysctl", "-n", "net.ipv4.ip_forward"]).stdout.strip()
-        snap.ip_forward = out or None
+        if out not in ("0", "1"):
+            raise _StartAborted("Không đọc được net.ipv4.ip_forward.")
+        snap.ip_forward = out
         snap.usbmuxd_was_active = (
             self.runner.run(["systemctl", "is-active", "usbmuxd.service"]).stdout.strip()
             == "active"
         )
-        prefs = self.runner.run(["tailscale", "debug", "prefs"]).stdout
+        prefs = ""
+        if self.dry_run or shutil.which("tailscale"):
+            prefs = self.runner.run(["tailscale", "debug", "prefs"]).stdout
         try:
-            snap.tailscale_allow_lan = bool(json.loads(prefs).get("ExitNodeAllowLANAccess"))
+            value = json.loads(prefs).get("ExitNodeAllowLANAccess")
+            if isinstance(value, bool):
+                snap.tailscale_allow_lan = value
         except (ValueError, AttributeError):
             snap.tailscale_allow_lan = None
         try:
@@ -310,49 +372,6 @@ class Helper:
         )
 
     # -- start ------------------------------------------------------------
-    def _start_sequence(self, uplink_choice: str, want_tailscale: bool) -> None:
-        with self._lock:
-            self._cancel.clear()
-            self.set_state("STARTING")
-            self.take_snapshot()
-            self.cleanup(keep_snapshot=True)  # idempotent: clear leftovers first
-            self._cancel.clear()
-            try:
-                self._do_start(uplink_choice, want_tailscale)
-            except _StartAborted as exc:
-                self.log(str(exc))
-                self.cleanup(keep_snapshot=True)
-                self.set_state("IDLE" if self._cancel.is_set() else "ERROR")
-                return
-            self.set_state("RUNNING")
-            self._monitor = threading.Thread(target=self._monitor_loop, daemon=True)
-            self._monitor.start()
-
-    def _emit_usbmuxd_log(self, offset: int) -> int:
-        """Forward new bundled-usbmuxd log lines to the GUI log panel."""
-        path = self.runtime_dir / "usbmuxd.log"
-        try:
-            with path.open("rb") as fh:
-                fh.seek(offset)
-                data = fh.read()
-                new_offset = fh.tell()
-        except OSError:
-            return offset
-        for line in data.decode("utf-8", "replace").splitlines():
-            line = line.strip()
-            if line and "libusb: debug" not in line:
-                self.log(f"[usbmuxd] {line}")
-        return new_offset
-
-    def _emit_child_log(self, name: str, path: Path, tail: int = 15) -> None:
-        try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            return
-        for line in lines[-tail:]:
-            if line.strip() and "libusb: debug" not in line:
-                self.log(f"[{name}] {line.strip()}")
-
     @staticmethod
     def _find_apple_initial_device(
         sysfs: Path = Path("/sys/bus/usb/devices"),
@@ -369,20 +388,9 @@ class Helper:
                 configs = int(_read_text(entry / "bNumConfigurations") or "0")
             except ValueError:
                 continue
-            if 0 < configs <= 4 and (entry / "authorized").exists():
+            if 0 < configs <= 4:
                 return entry
         return None
-
-    def _toggle_authorized(self, device: Path) -> bool:
-        """Software replug: authorized 0 -> 1 (manual script replugs)."""
-        try:
-            (device / "authorized").write_text("0\n")
-            time.sleep(1.0)
-            (device / "authorized").write_text("1\n")
-            return True
-        except OSError as exc:
-            self.log(f"Toggle authorized {device.name} lỗi: {exc}")
-            return False
 
     @staticmethod
     def _apple_usb_summary(sysfs: Path = Path("/sys/bus/usb/devices")) -> str:
@@ -411,12 +419,18 @@ class Helper:
 
         # 1. Stop system usbmuxd and keep udev from restarting it (Neon).
         self.log("Mask + stop usbmuxd hệ thống (runtime)...")
-        r.run(["systemctl", "mask", "--runtime", "usbmuxd.service", "usbmuxd.socket"])
-        self._masked_usbmuxd = True
-        r.run(["systemctl", "stop", "usbmuxd.service", "usbmuxd.socket"])
-        r.run(["pkill", "-f", r"ios-tether-.*/bin/usbmuxd"])
-        r.run(["pkill", "-f", r"dnsmasq.*--interface=enx"])
-        time.sleep(0.2 if self.dry_run else 1.0)
+        self._masked_usbmuxd = True  # mask can partially succeed
+        if not r.ok(["systemctl", "mask", "--runtime", "usbmuxd.service", "usbmuxd.socket"]):
+            raise _StartAborted("Không thể mask usbmuxd hệ thống.")
+        # The socket unit is absent on some hosts. Check the service separately.
+        r.run(["systemctl", "stop", "usbmuxd.socket"])
+        stopped = r.ok(["systemctl", "stop", "usbmuxd.service"])
+        if not stopped and self.snapshot.usbmuxd_was_active:
+            raise _StartAborted("Không thể dừng usbmuxd hệ thống.")
+        # Limit recovery to our own staged binaries, never arbitrary dnsmasq.
+        r.run(["pkill", "-f", r"^/.*/ios-tether-[0-9]+-[^/]+/backend/bin/(usbmuxd|dnsmasq) "])
+        self._pause(0.01 if self.dry_run else 1.0)
+        self._remove_socket()
 
         # 2. Bundled usbmuxd in CDC-NCM device mode 3.
         usbmuxd_bin = self.backend_dir / "bin" / "usbmuxd"
@@ -425,7 +439,7 @@ class Helper:
         # hotplug then missed the iPhone re-enumerating after the Mode 3
         # switch, so config 5 / cdc_ncm never came up and charging died
         # (live failure 2026-12-12). Lockdown ownership is restored to
-        # usbmux in cleanup() instead.
+        # the captured uid and gid instead.
         argv = [str(usbmuxd_bin), "-f", "-v", "-P", str(self.runtime_dir / "usbmuxd.pid")]
         self.log(f"Chạy usbmuxd đóng gói (Mode 3): {' '.join(argv)}")
         self._usbmuxd = self._spawn_child(
@@ -434,6 +448,7 @@ class Helper:
             env={**os.environ, "USBMUXD_DEFAULT_DEVICE_MODE": "3"},
         )
 
+        self._usbmuxd_started = True
         r.run(["modprobe", "cdc_ncm"])  # best-effort, Neon cycle 2
 
         # 3. Wait for the real CDC-NCM interface.
@@ -444,9 +459,8 @@ class Helper:
         )
         wait_started = time.monotonic()
         deadline = wait_started + (2.0 if self.dry_run else 90.0)
-        log_offset = 0
         last_diag = 0.0
-        toggled = False
+        prompted = False
         while True:
             if self._cancel.is_set():
                 raise _StartAborted("Đã hủy khi chờ iPhone.")
@@ -457,14 +471,13 @@ class Helper:
             if self.iface:
                 break
             if self._usbmuxd is not None and self._usbmuxd.poll() is not None:
-                self._emit_usbmuxd_log(log_offset)
                 raise _StartAborted("usbmuxd đóng gói đã thoát sớm (log ở trên).")
             now = time.monotonic()
             # Device plugged in before Start sits in config 4 and vendor
             # GET_MODE times out (live log 2026-12-12); the proven manual
-            # script replugs after usbmuxd starts. Simulate that once.
-            if not toggled and now - wait_started >= 3.0:
-                toggled = True
+            # script replugs after usbmuxd starts. Only prompt for a physical replug.
+            if not prompted and now - wait_started >= 3.0:
+                prompted = True
                 device = self._find_apple_initial_device()
                 if device is not None:
                     # Neon cycle 3: authorized toggle is NO-GO (no udev
@@ -475,10 +488,8 @@ class Helper:
                     )
             if now - last_diag >= 5.0:
                 last_diag = now
-                log_offset = self._emit_usbmuxd_log(log_offset)
                 self.log(f"Đang chờ cdc_ncm... Apple USB: {self._apple_usb_summary()}")
             if now > deadline:
-                self._emit_usbmuxd_log(log_offset)
                 dmesg = r.run(["dmesg", "--time-format", "iso"]).stdout
                 hits = [ln for ln in dmesg.splitlines()
                         if "cdc_ncm" in ln or "05ac" in ln or "usb " in ln.lower()]
@@ -488,7 +499,7 @@ class Helper:
                     "90 giây chưa thấy interface cdc_ncm của iPhone "
                     "(kiểm tra cáp/Trust, lsusb -t phải thấy Driver=cdc_ncm)."
                 )
-            time.sleep(0.5)
+            self._pause(0.5)
         self.log(f"Interface thật: {self.iface} | phụ: {self.aux or 'không có'}")
         iface = self.iface
 
@@ -501,15 +512,17 @@ class Helper:
 
         # 5. Gateway address (auto-rotate subnet if 10.42.0.0/24 taken).
         if not self.dry_run:
-            addr_out = r.run(["ip", "-br", "addr"]).stdout
-            route_out = r.run(["ip", "route"]).stdout
-            self._subnet_base = choose_subnet_base(addr_out, route_out)
+            addr = r.run(["ip", "-br", "addr"])
+            route = r.run(["ip", "route"])
+            if addr.returncode or route.returncode:
+                raise _StartAborted("Không thể kiểm tra subnet đang sử dụng.")
+            self._subnet_base = choose_subnet_base(addr.stdout, route.stdout)
             if self._subnet_base != 42:
                 self.log(f"Subnet 10.42.0.0/24 đã bị chiếm, xoay sang {self.subnet}.")
         r.run(["ip", "link", "set", iface, "up"])
-        r.run(["ip", "addr", "flush", "dev", iface])
         if not r.ok(["ip", "addr", "add", f"{self.gw_ip}/24", "dev", iface]):
             raise _StartAborted(f"Không cấp được {self.gw_ip}/24 cho {iface}.")
+        self._gateway_added = True
         self.log(f"{iface} = {self.gw_ip}/24")
 
         # 6. Uplink + forwarding + NAT chains.
@@ -520,8 +533,9 @@ class Helper:
             want_tailscale and (self.dry_run or Path("/sys/class/net/tailscale0").exists())
         )
         self.log(f"Uplink: {self.uplink} | tailscale0: {'có' if self.tailscale_on else 'không'}")
-        r.run(["sysctl", "-w", "net.ipv4.ip_forward=1"])
-        if self.tailscale_on:
+        if not r.ok(["sysctl", "-w", "net.ipv4.ip_forward=1"]):
+            raise _StartAborted("Không bật được IP forwarding.")
+        if self.tailscale_on and self.snapshot.tailscale_allow_lan is False:
             status = r.run(["tailscale", "status"]).stdout
             if "exit node" in status and r.ok(
                 ["tailscale", "set", "--exit-node-allow-lan-access=true"]
@@ -552,15 +566,18 @@ class Helper:
         ]
         self.log("Chạy dnsmasq đóng gói...")
         self._dnsmasq = self._spawn_child(argv, self.runtime_dir / "dnsmasq.log")
-        time.sleep(0.2 if self.dry_run else 2.0)
+        self._pause(0.01 if self.dry_run else 2.0)
         if not self.dry_run and self._dnsmasq is not None and self._dnsmasq.poll() is not None:
-            self._emit_child_log("dnsmasq", self.runtime_dir / "dnsmasq.log")
             raise _StartAborted("dnsmasq đóng gói đã thoát sớm (log ở trên).")
         self._flap(iface)
         self.log("Đang chờ iPhone xin DHCP...")
 
     def _detect_uplink(self, choice: str) -> str | None:
         if choice and choice != "auto":
+            if (choice in ("lo", "tailscale0", self.iface, self.aux)
+                    or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}", choice)
+                    or (not self.dry_run and not (Path("/sys/class/net") / choice).exists())):
+                raise _StartAborted("Uplink không hợp lệ hoặc đã bị ngắt.")
             return choice
         out = self.runner.run(["ip", "route", "show", "default"]).stdout
         exclude = {"tailscale0", self.iface or "", self.aux or ""}
@@ -592,11 +609,11 @@ class Helper:
 
     def _setup_iptables(self, iface: str) -> None:
         r = self.runner
+        self._chains_created = True
         for chain in CHAINS:
             table = "nat" if chain.endswith("_NAT") else "mangle" if chain.endswith("_MANGLE") else "filter"
-            r.run(["iptables", "-t", table, "-N", chain])
-            r.run(["iptables", "-t", table, "-F", chain])
-        self._chains_created = True
+            if not r.ok(["iptables", "-t", table, "-N", chain]):
+                raise _StartAborted(f"Không tạo được iptables chain {chain}.")
         rules: list[list[str]] = [
             ["iptables", "-A", "IOS_TETHER_IN", "-i", iface, "-p", "udp", "--dport", "67", "-j", "ACCEPT"],
             ["iptables", "-A", "IOS_TETHER_IN", "-i", iface, "-p", "udp", "--dport", "53", "-j", "ACCEPT"],
@@ -616,7 +633,8 @@ class Helper:
                           "-o", up, "-p", "tcp", "--tcp-flags", "SYN,RST", "SYN",
                           "-j", "TCPMSS", "--clamp-mss-to-pmtu"])
         for rule in rules:
-            r.run(rule)
+            if not r.ok(rule):
+                raise _StartAborted(f"Không đặt được quy tắc {' '.join(rule)}.")
         jumps = [
             ["iptables", "-I", "INPUT", "1", "-j", "IOS_TETHER_IN"],
             ["iptables", "-I", "FORWARD", "1", "-j", "IOS_TETHER_FWD"],
@@ -624,21 +642,19 @@ class Helper:
             ["iptables", "-t", "mangle", "-I", "FORWARD", "1", "-j", "IOS_TETHER_MANGLE"],
         ]
         for jump in jumps:
-            check = [a if a != "-I" else "-C" for a in jump]
-            check = [a for a in check if a != "1"]
-            if not r.ok(check):
-                r.run(jump)
+            if not r.ok(jump):
+                raise _StartAborted(f"Không thêm được jump {jump[-1]}.")
 
     def _flap(self, iface: str) -> None:
         self.runner.run(["ip", "link", "set", iface, "down"])
-        time.sleep(0.1 if self.dry_run else 2.0)
+        self._pause(0.01 if self.dry_run else 2.0)
         self.runner.run(["ip", "link", "set", iface, "up"])
         # The interface can lose its address across the flap (proven live).
         self._ensure_gateway_ip(iface)
 
     def _ensure_gateway_ip(self, iface: str) -> None:
         out = self.runner.run(["ip", "-br", "addr", "show", iface]).stdout
-        if self.gw_ip not in out:
+        if f"{self.gw_ip}/24" not in out.split():
             self.runner.run(["ip", "addr", "add", f"{self.gw_ip}/24", "dev", iface])
 
     def _spawn_child(
@@ -647,19 +663,32 @@ class Helper:
         if self.dry_run:
             self.log(f"[dry-run] spawn {' '.join(argv)}")
             return None
-        log_file = open(log_path, "ab", buffering=0)  # noqa: SIM115 - child owns fd
-        return subprocess.Popen(
-            argv, stdout=log_file, stderr=subprocess.STDOUT, env=env,
-            start_new_session=True,
+        proc = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            env=env, start_new_session=True,
         )
+
+        def forward() -> None:
+            assert proc.stdout is not None
+            with proc.stdout as stream:
+                # Read whole lines across split UTF-8 writes. Bound malformed
+                # lines and avoid accumulating session-long log files on disk.
+                for raw in iter(lambda: stream.readline(8192), b""):
+                    line = raw.decode("utf-8", "replace").strip()
+                    if line and "libusb: debug" not in line.lower():
+                        self.log(f"[{log_path.stem}] {line}")
+
+        reader = threading.Thread(target=forward, daemon=True)
+        reader.start()
+        self._readers.append(reader)
+        return proc
 
     # -- monitor ------------------------------------------------------------
     def _monitor_loop(self) -> None:
         flap_at = time.monotonic() + 20.0
         flapped = False
         while self.state == "RUNNING" and not self._cancel.is_set():
-            time.sleep(0.2 if self.dry_run else 2.0)
-            if self.state != "RUNNING":
+            if self._cancel.wait(0.05 if self.dry_run else 2.0):
                 break
             if self.dry_run:
                 if self.client_ip is None:
@@ -669,17 +698,15 @@ class Helper:
                 continue
             for name, proc in (("usbmuxd", self._usbmuxd), ("dnsmasq", self._dnsmasq)):
                 if proc is not None and proc.poll() is not None:
-                    self._emit_child_log(name, self.runtime_dir / f"{name}.log")
-                    self.log(f"{name} đã thoát (rc={proc.returncode}). Bấm Restart hoặc Kill.")
-                    self.set_state("ERROR")
-                    return
+                    raise _StartAborted(f"{name} đã thoát (rc={proc.returncode}).")
             if self.iface:
                 self._ensure_gateway_ip(self.iface)
             lease = _read_text(self.runtime_dir / "dnsmasq.leases")
-            ip = parse_lease_ip(lease)
-            if ip and ip != self.client_ip:
+            ip = parse_lease_ip(lease, self._subnet_base)
+            if ip != self.client_ip:
                 self.client_ip = ip
-                self.log(f"THÀNH CÔNG: iPhone nhận IP {ip}. Mở Safari thử google.com.")
+                if ip:
+                    self.log(f"THÀNH CÔNG: iPhone nhận IP {ip}. Mở Safari thử google.com.")
                 self.set_state("RUNNING")
             if self.client_ip is None and not flapped and time.monotonic() > flap_at:
                 flapped = True
@@ -688,20 +715,44 @@ class Helper:
                     self._flap(self.iface)
 
     # -- stop / cleanup -------------------------------------------------------
-    def _stop_sequence(self) -> None:
-        with self._lock:
-            if self.state != "IDLE":
-                self.set_state("STOPPING")
-            self.cleanup()
-            self.set_state("IDLE")
-            self.log("Đã dừng share, trạng thái hệ thống đã khôi phục.")
+    def _remove_socket(self) -> None:
+        if not self.dry_run:
+            for socket in (USBMUXD_SOCKET, Path("/run/usbmuxd.pid")):
+                try:
+                    socket.unlink(missing_ok=True)
+                except OSError as exc:
+                    self.log(f"Không xóa được {socket}: {exc}")
 
-    def cleanup(self, keep_snapshot: bool = False) -> None:
-        """Idempotent full cleanup + snapshot restore (Neon checklist)."""
+    def _remove_chains(self) -> None:
+        r = self.runner
+        jumps = [
+            ["iptables", "-D", "INPUT", "-j", "IOS_TETHER_IN"],
+            ["iptables", "-D", "FORWARD", "-j", "IOS_TETHER_FWD"],
+            ["iptables", "-t", "nat", "-D", "POSTROUTING", "-j", "IOS_TETHER_NAT"],
+            ["iptables", "-t", "mangle", "-D", "FORWARD", "-j", "IOS_TETHER_MANGLE"],
+        ]
+        for jump in jumps:
+            for _ in range(5):
+                if not r.ok(jump):
+                    break
+        for chain in CHAINS:
+            table = "nat" if chain.endswith("_NAT") else "mangle" if chain.endswith("_MANGLE") else "filter"
+            r.run(["iptables", "-t", table, "-F", chain])
+            r.run(["iptables", "-t", table, "-X", chain])
+        self._chains_created = False
+
+    def cleanup(self) -> None:
+        """Idempotent full cleanup, only after the monitor has stopped."""
         r = self.runner
         # 1. Children.
         for proc in (self._dnsmasq, self._usbmuxd):
-            self._terminate(proc)
+            try:
+                self._terminate(proc)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                self.log(f"Không dừng được tiến trình: {exc}")
+        for reader in self._readers:
+            reader.join(timeout=2)
+        self._readers.clear()
         self._dnsmasq = None
         self._usbmuxd = None
         if not self.dry_run:
@@ -710,33 +761,17 @@ class Helper:
                     (self.runtime_dir / name).unlink(missing_ok=True)
                 except OSError:
                     pass
-            try:
-                USBMUXD_SOCKET.unlink(missing_ok=True)
-                Path("/run/usbmuxd.pid").unlink(missing_ok=True)
-            except OSError:
-                pass
-        # 2. iptables custom chains.
-        if self._chains_created or self.dry_run:
-            jumps = [
-                ["iptables", "-D", "INPUT", "-j", "IOS_TETHER_IN"],
-                ["iptables", "-D", "FORWARD", "-j", "IOS_TETHER_FWD"],
-                ["iptables", "-t", "nat", "-D", "POSTROUTING", "-j", "IOS_TETHER_NAT"],
-                ["iptables", "-t", "mangle", "-D", "FORWARD", "-j", "IOS_TETHER_MANGLE"],
-            ]
-            for jump in jumps:
-                for _ in range(5):
-                    if not r.ok(jump):
-                        break
-            for chain in CHAINS:
-                table = "nat" if chain.endswith("_NAT") else "mangle" if chain.endswith("_MANGLE") else "filter"
-                r.run(["iptables", "-t", table, "-F", chain])
-                r.run(["iptables", "-t", table, "-X", chain])
-            self._chains_created = False
+        if self._usbmuxd_started:
+            self._remove_socket()
+            self._usbmuxd_started = False
+        if self._chains_created:
+            self._remove_chains()
         # 3. ip_forward snapshot.
         if self.snapshot.taken and self.snapshot.ip_forward is not None:
             r.run(["sysctl", "-w", f"net.ipv4.ip_forward={self.snapshot.ip_forward}"])
         # 4. Interface IP + NetworkManager.
-        if self.iface:
+        if self.iface and self._gateway_added:
+            self._gateway_added = False
             r.run(["ip", "addr", "del", f"{self.gw_ip}/24", "dev", self.iface])
             r.run(["ip", "link", "set", self.iface, "down"])
         if self._nm_conf_written and not self.dry_run:
@@ -744,8 +779,9 @@ class Helper:
                 NM_CONF.unlink(missing_ok=True)
             except OSError:
                 pass
+        if self._nm_conf_written or self.iface:
+            self._nmcli("general", "reload")
         self._nm_conf_written = False
-        self._nmcli("general", "reload")
         if self.iface:
             self._nmcli("device", "set", self.iface, "managed", "yes")
         if self.aux:
@@ -755,34 +791,23 @@ class Helper:
             val = "true" if self.snapshot.tailscale_allow_lan else "false"
             r.run(["tailscale", "set", f"--exit-node-allow-lan-access={val}"])
         self._changed_tailscale = False
-        # 6. Lockdown ownership back to usbmux (bundled usbmuxd ran as
-        # root), then system usbmuxd back.
+        # Never guess pairing ownership on a host without a snapshot.
         if self.snapshot.lockdown_uid is not None and self.snapshot.lockdown_gid is not None:
-            if Path("/var/lib/lockdown").is_dir() or self.dry_run:
-                r.run(["chown", "-R",
-                       f"{self.snapshot.lockdown_uid}:{self.snapshot.lockdown_gid}",
-                       "/var/lib/lockdown"])
-        else:
-            try:
-                pwd.getpwnam("usbmux")
-                if Path("/var/lib/lockdown").is_dir() or self.dry_run:
-                    r.run(["chown", "-R", "usbmux:usbmux", "/var/lib/lockdown"])
-            except KeyError:
-                pass
+            r.run(["chown", "-R", f"{self.snapshot.lockdown_uid}:{self.snapshot.lockdown_gid}",
+                   "/var/lib/lockdown"])
         if self._masked_usbmuxd:
             r.run(["systemctl", "unmask", "--runtime", "usbmuxd.service", "usbmuxd.socket"])
             self._masked_usbmuxd = False
             if self.snapshot.usbmuxd_was_active:
                 r.run(["systemctl", "start", "usbmuxd.service"])
-                r.run(["udevadm", "trigger", "--subsystem-match=usb",
+            r.run(["udevadm", "trigger", "--subsystem-match=usb",
                        "--attr-match=idVendor=05ac"])
         self.iface = None
         self.aux = None
         self.client_ip = None
         self.uplink = None
         self.tailscale_on = False
-        if not keep_snapshot:
-            self.snapshot = Snapshot()
+        self.snapshot = Snapshot()
 
     @staticmethod
     def _terminate(proc: subprocess.Popen[bytes] | None) -> None:
@@ -824,6 +849,11 @@ def main(argv: list[str] | None = None) -> int:
     # The CLI owns terminal interrupts. It sends quit or closes the pipe.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     helper = Helper(Path(args.backend), Path(args.runtime), dry_run=dry)
+
+    def terminate(_signum: int, _frame: Any) -> None:
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, terminate)
     helper.log("Helper sẵn sàng." + (" [dry-run]" if dry else ""))
     helper.set_state("IDLE")
     try:
@@ -836,14 +866,26 @@ def main(argv: list[str] | None = None) -> int:
             except ValueError:
                 helper.log(f"JSON không hợp lệ: {line[:120]}")
                 continue
+            if not isinstance(cmd, dict):
+                helper.log("Lệnh phải là một đối tượng JSON.")
+                continue
             if not helper.handle(cmd):
                 return 0
     except KeyboardInterrupt:
         pass
-    # EOF: GUI gone -> watchdog cleanup (Neon).
-    helper.log("GUI đã đóng/mất kết nối, tự dọn dẹp...")
-    helper._cancel.set()
-    helper.cleanup()
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        # Even if the GUI closed both pipes, finish the same serialized path.
+        if helper._worker is not None:
+            helper.handle({"cmd": "quit"})
+        # A killed client cannot remove its own stage. Only remove a private
+        # stage containing this exact running script, never a supplied runtime.
+        stage = Path(__file__).resolve().parent
+        if (re.fullmatch(r"ios-tether-[0-9]+-[a-z0-9_]+", stage.name)
+                and helper.runtime_dir == stage / "run"
+                and helper.backend_dir == stage / "backend"
+                and not (stage.stat().st_mode & 0o077)):
+            shutil.rmtree(stage, ignore_errors=True)
     return 0
 
 
