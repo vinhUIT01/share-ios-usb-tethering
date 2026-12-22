@@ -121,3 +121,20 @@ Do not ask Morton questions; escalate only critical/blocking via Muse in
 the PR/STATUS. Final deliverable: merged main, green CI, AppImage
 artifact + sha256, updated README/TEST-REPORT, hardware test checklist
 for Morton.
+
+## Amendment 2026-12-22 (Morton): AnyLinux AppImage standard
+
+Reference the AnyLinux AppImages standard for packaging: sharun +
+uruntime + DwarFS. Goals: bundle all dependencies, no host libc
+dependence, runs on very old and musl distros, FUSE if available else
+namespace fallback else extract-and-run with cleanup (0 requirements
+beyond writable TMPDIR), no FHS dependence, smaller size. Evaluate
+migrating this AppImage to sharun/uruntime in the plan/design chunk,
+explicitly checking interactions with our invariants: pkexec root helper
+staging out of the mount (root cannot read FUSE without allow_root),
+`--appimage-extract` staging path, bundled libusb+udev with host
+libudev, GUI toolkit libs, CLI under screen/ssh. Adopt it if it does not
+regress those; if a part cannot migrate, document why with evidence and
+adopt the rest (e.g. uruntime fallback) — do not silently keep the
+traditional linuxdeploy-style assumptions. Verify the built artifact
+runs with FUSE unavailable (extract/namespace path) in CI/demo.
