@@ -17,3 +17,4 @@ appimage/src/
 appimage/logs/
 __pycache__/
 *.pyc
+*.AppImage.sha256

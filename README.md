@@ -36,3 +36,21 @@ enumeration). The subnet auto-rotates within 10.42–10.49.0.0/24 if taken.
 
 No API keys or passwords are needed. Local overrides go in `.env`
 (gitignored, see `.env.example`); CI secrets belong in GitHub Secrets.
+
+## Build and verify
+
+Use a clean x86-64 Ubuntu 22.04 checkout with Python 3.12, GCC/G++ and
+the tools in the Actions workflow. Run as a regular user.
+
+```bash
+./appimage/bootstrap.sh
+./appimage/verify.sh
+cd appimage && sha256sum -c Share-iPhone-x86_64.AppImage.sha256
+```
+
+Bootstrap checks the downloaded source and tool archives against
+`appimage/sources.sha256`. If a continuous AppImage tool changes, review
+the upstream release before updating its checksum. The scripts never
+install drivers. For Python-only edits rerun `./appimage/package.sh`
+then `./appimage/verify.sh`. Tests use a private screen socket directory,
+Xvfb, the extracted Python and simulated networking.

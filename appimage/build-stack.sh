@@ -6,24 +6,17 @@ cd "$(dirname "$0")"
 ROOT="$PWD"
 STAGE="$ROOT/stage"
 SRC="$ROOT/src"
-export PKG_CONFIG_PATH="$STAGE/usr/lib/pkgconfig:$STAGE/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/lib/x86_64-linux-gnu/pkgconfig"
-export CFLAGS="-O2 -g -std=gnu11 -I$STAGE/usr/include"
-# Build against glibc 2.35 floor (Ubuntu 22.04 / Zorin 17+) via zig cc,
-# per Neon checklist; plain gcc on this 24.04 VM pulls GLIBC_2.38 symbols.
-export CC="$ROOT/buildtools/bin/zcc"
-export CXX="$ROOT/buildtools/bin/zcxx"
-export AR="$ROOT/buildtools/bin/zar"
-export RANLIB="$ROOT/buildtools/bin/zranlib"
-export LDFLAGS="-L$STAGE/usr/lib"
+export PKG_CONFIG_PATH="$STAGE/usr/lib/pkgconfig:$STAGE/usr/lib/x86_64-linux-gnu/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+export CFLAGS="-O2 -g -std=gnu11 -I$STAGE/usr/include -I$STAGE/usr/include/libusb-1.0"
+export LDFLAGS="-L$STAGE/usr/lib -Wl,-rpath-link,$STAGE/usr/lib"
 mkdir -p "$STAGE" logs
 
 build() {
   local name="$1"; shift
   echo "===== BUILD $name ====="
   cd "$SRC/$name"
-  git log -1 --format="$name %h %cs %s" >> "$ROOT/logs/versions.txt"
-  git clean -fdx -q
-  cp -f /usr/share/automake-1.16/config.guess /usr/share/automake-1.16/config.sub . 2>/dev/null || true
+  # Upstream git-version-gen requires a version in source archives.
+  awk '/^Version / {print $2; exit}' NEWS > .tarball-version
   NOCONFIGURE=1 ./autogen.sh >"$ROOT/logs/$name-autogen.log" 2>&1
   ./configure --prefix=/usr --libdir=/usr/lib --disable-static "$@" \
       >"$ROOT/logs/$name-configure.log" 2>&1
@@ -34,7 +27,7 @@ build() {
   echo "OK $name"
 }
 
-: > "$ROOT/logs/versions.txt"
+
 build libplist --without-cython
 build libimobiledevice-glue
 build libusbmuxd --without-cython
