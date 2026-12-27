@@ -2,6 +2,16 @@
 
 ## Sửa lỗi Debian headless • 27/12/2026
 
+- [Release v3.7](https://github.com/vinhUIT01/share-ios-usb-tethering/releases/tag/v3.7)
+  gồm AppImage 16.434.645 byte và tệp SHA256. Đã tải cả hai qua HTTP
+  không cần đăng nhập, kiểm tra checksum và chạy thử chính bản tải xuống.
+  SHA256 của AppImage là
+  `d92ad031fbc1d1a24429bda1ba75bc8f7fc652a1e219758d897434902b5f019f`.
+- [CI theo tag](https://github.com/vinhUIT01/share-ios-usb-tethering/actions/runs/52081137004)
+  đạt 41 test, Ruff, mypy strict, Bandit (0 Medium/High), ShellCheck,
+  20 vòng GUI, 50.000 dòng log, SIGKILL/EOF và kiểm tra 41 ELF với GLIBC
+  tối đa 2.35. AppImage tự giải nén khi thiếu FUSE. Đã chạy mô phỏng
+  Start → Debug log → Restart → Kill → đóng và xác nhận dọn thư mục tạm.
 - Đã tái hiện lỗi `[Errno 2]` trên AppImage cũ khi máy chưa cài pkexec.
   Bản sửa tìm công cụ theo PATH. Khi thiếu cả hai công cụ, lệnh thoát mã
   1 và chỉ cách dùng sudo. Trên GUI, lỗi hiện ở màn hình chính và người

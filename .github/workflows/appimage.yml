@@ -6,7 +6,16 @@ jobs:
   verify:
     runs-on: ubuntu-22.04
     timeout-minutes: 25
+    outputs:
+      release_tag: ${{ steps.version.outputs.tag }}
     steps:
+      - name: Select stable version tags
+        id: version
+        if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+        run: |
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -35,3 +44,51 @@ jobs:
             appimage/*.AppImage
             appimage/*.AppImage.sha256
           if-no-files-found: error
+
+  release:
+    needs: verify
+    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.verify.outputs.release_tag != ''
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: appimage-release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: RELEASE-NOTES.md
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Share-iPhone-x86_64
+          path: dist
+      - name: Verify and publish AppImage
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.verify.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          image=Share-iPhone-x86_64.AppImage
+          notes="$RUNNER_TEMP/release-notes.md"
+          test -s ../RELEASE-NOTES.md
+          test -s "$image"
+          shopt -s dotglob nullglob
+          files=(*)
+          test "${#files[@]}" -eq 2
+          sha256sum "$image" | cmp - "$image.sha256"
+          cp ../RELEASE-NOTES.md "$notes"
+          printf '\n### SHA256\n\n    %s\n' "$(cat "$image.sha256")" >> "$notes"
+
+          if gh release view "$TAG" >/dev/null; then
+            gh release upload "$TAG" "$image" "$image.sha256" --clobber
+            gh release edit "$TAG" --notes-file "$notes" --draft=false
+          else
+            gh release create "$TAG" "$image" "$image.sha256" --verify-tag \
+              --title "Share iPhone $TAG" --notes-file "$notes"
+          fi

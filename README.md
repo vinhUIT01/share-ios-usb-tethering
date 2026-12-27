@@ -10,6 +10,13 @@ libusb (udev), dnsmasq, Python/Tkinter. The system usbmuxd is
 runtime-masked during a session and restored on stop; NetworkManager is
 optional (headless Debian without NM works).
 
+## Download
+
+Get `Share-iPhone-x86_64.AppImage` and its matching `.sha256` from
+[GitHub Releases](https://github.com/vinhUIT01/share-ios-usb-tethering/releases/latest).
+Place both in the same directory and run
+`sha256sum -c Share-iPhone-x86_64.AppImage.sha256` before launching.
+
 ## Usage
 
 ```bash
@@ -139,3 +146,12 @@ releases before changing any checksum. The scripts never
 install drivers. For Python-only edits rerun `./appimage/package.sh`
 then `./appimage/verify.sh`. Tests use a private screen socket directory,
 Xvfb, the extracted Python and simulated networking.
+
+## Publishing
+
+Update [RELEASE-NOTES.md](RELEASE-NOTES.md) for the new version. Push a
+stable version tag such as `v3.7` or `v3.7.1` at the reviewed commit.
+After verification, Actions downloads the build from that run, checks
+its checksum and creates or updates the GitHub Release. Only the release
+job on version tag pushes requests write access. A rerun replaces both
+assets and refreshes the notes with the build's SHA256.
