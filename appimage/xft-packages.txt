@@ -1,5 +1,5 @@
 pool/main/b/brotli/libbrotli1_1.0.9-2ubuntu0.1_amd64.deb 908295e77a65219a62114c3c79690a3c99712274d1317c3ba47ffa2f8ea52ca5
-pool/main/e/expat/libexpat1_2.4.7-1ubuntu0.13_amd64.deb d1ff8a6d63509e4e9a07dd6f6942cc27ae11e1eff78bb157fdf3c4ed883d6848
+pool/main/e/expat/libexpat1_2.4.7-1ubuntu0.14_amd64.deb 31debcd7897f888f351a4b47747a8eaf4def9fa53d153f1820198fbbee2ba393
 pool/main/f/fontconfig/libfontconfig1_2.13.1-4.2ubuntu5_amd64.deb 6be0c141aed23d9eb801658d248fd667bea2b8a9ccab4db7b596a69ffe3393fd
 pool/main/f/freetype/libfreetype6_2.11.1+dfsg-1ubuntu0.4_amd64.deb 3728210ef44a7a51b3824d5c499f6fbd428584a42a65aee15794a4264c8c173a
 pool/main/libb/libbsd/libbsd0_0.11.5-1_amd64.deb 09367acdf59f28ffb71ba7bc36c516cff03b2765930cf9be7bb7ea7273e4c312

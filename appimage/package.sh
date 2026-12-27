@@ -65,7 +65,7 @@ find "$PY" -name '*.a' -delete
 # Isolate the bundled loader from usbmuxd, which must use host libudev.
 # Keep the real Python ELF byte-identical. Only the entry points use sharun.
 docs="$APPDIR/usr/share/doc/share-iphone"
-dpkg-deb -x "$tools/libc.deb" "$ROOT/buildtools/glibc"
+dpkg-deb -x "$tools/libc6_2.35-0ubuntu3.20_amd64.deb" "$ROOT/buildtools/glibc"
 cp "$ROOT"/buildtools/glibc/lib/x86_64-linux-gnu/{ld-linux-x86-64.so.2,libc.so.6,libdl.so.2,libpthread.so.0,libutil.so.1,librt.so.1,libm.so.6} "$PY/lib/"
 cp "$ROOT/buildtools/glibc/usr/share/doc/libc6/copyright" "$docs/glibc-copyright"
 cp "$tools"/*-LICENSE "$docs/"
@@ -115,7 +115,7 @@ cp "$ROOT/src/dnsmasq-2.91/COPYING" "$APPDIR/usr/share/doc/share-iphone/dnsmasq-
 {
   cat "$ROOT/logs/versions.txt"
   echo "Tk 8.6.12 (Ubuntu 22.04 Xft)"
-  echo "uruntime 0.8.5 DwarFS, AnyLinux sharun 3.12.1, glibc 2.35-0ubuntu3.19"
+  echo "uruntime 0.8.5 DwarFS, AnyLinux sharun 3.12.1, glibc 2.35-0ubuntu3.20"
   echo "dnsmasq 2.91 (Debian upstream tarball, minimal COPTS)"
   echo "python-build-standalone cpython-3.12.12+20251209 install_only_stripped"
 } > "$APPDIR/usr/share/doc/share-iphone/VERSIONS.txt"
