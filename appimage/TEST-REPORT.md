@@ -1,5 +1,27 @@
 # Share iPhone AppImage — Báo cáo build & test
 
+## Sửa lỗi Debian headless • 27/12/2026
+
+- Đã tái hiện lỗi `[Errno 2]` trên AppImage cũ khi máy chưa cài pkexec.
+  Bản sửa tìm công cụ theo PATH. Khi thiếu cả hai công cụ, lệnh thoát mã
+  1 và chỉ cách dùng sudo. Trên GUI, lỗi hiện ở màn hình chính và người
+  dùng có thể thử lại.
+- Thử CLI với PATH cô lập và helper mô phỏng. Các trường hợp gồm đã là
+  root, có cả hai công cụ, chỉ có sudo, thiếu cả hai, không có terminal,
+  công cụ biến mất trước khi chạy, người dùng hủy và nhận SIGTERM trong
+  khi chờ xác thực. Helper chỉ nhận Start sau khi đã báo IDLE. Dry-run
+  bình thường luôn bỏ qua xác thực.
+- Dùng GNU screen thật với locale C, AppImage thật và lệnh sudo mô
+  phỏng. Lời nhắc được gửi tới /dev/tty và nhận phản hồi qua terminal.
+  Luồng lệnh JSON vẫn riêng biệt. Đã kiểm tra tiếng Việt, nhận lease
+  mô phỏng và dọn dẹp qua Ctrl+C.
+- Trước khi nghiệm thu, thử thêm trên máy Debian không cài polkit.
+  Kết nối bằng `ssh -t`, tạo phiên `LC_ALL=C.UTF-8 screen -U -S iphone`,
+  chạy `./Share-iPhone-x86_64.AppImage --cli` khi chưa là root. Thử hủy,
+  sau đó chạy lại và xác thực sudo thật. Kiểm tra không có thay đổi mạng
+  khi hủy, rồi làm theo checklist máy thật bên dưới. Không ghi mật khẩu
+  vào log hay báo cáo.
+
 ## Bản Codex • 22/12/2026
 
 Đây là kết quả chạy mô phỏng trên Linux x86-64. Các mục lịch sử từ

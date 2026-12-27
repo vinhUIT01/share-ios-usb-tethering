@@ -2,13 +2,14 @@
 
 ## Resume here
 
-Seven stacked PRs are ready for Muse. Reviewed the v3.6 baseline (`698712a`) and incorporated the handoff amendment (`b710275`) in #3. The tip is [#7](https://github.com/vinhUIT01/share-ios-usb-tethering/pull/7) on `codex/restore-host`, based on `codex/session-checks` (#6).
+Muse merged #1–#7 into main at `2e33daf`. Read the new handoff at `de583c2`. The earlier [hardware checklist](appimage/TEST-REPORT.md#checklist-nghiệm-thu-trên-máy-thật) still applies.
 
-**Resume with Muse review and Morton’s [hardware checklist](appimage/TEST-REPORT.md#checklist-nghiệm-thu-trên-máy-thật).** The stack has not been merged. Review and merge #1 → #2 → #3 → #4 → #5 → #6 → #7 in order once checks pass. Retarget each next PR to main once its predecessor lands and preserve commit ancestry. Recheck CI on main.
+8. **Headless authorization** on `codex/headless-auth` from `de583c2`. Reproduced the Debian failure on the previous AppImage with no pkexec. Non-root requests unconditionally launched pkexec. Keep dry-run and root direct. Look up pkexec and use terminal sudo only for CLI when pkexec is absent. Keep JSON on the pipes and the password on the terminal. A denied request must never retry elevation through another tool. Check simulated PATHs, a real tty prompt with a stub in screen, GUI guidance and the full verification gate.
+   Local gate passed with 41 tests, including 8 new authorization tests. The CLI waits for the authenticated helper’s initial IDLE before sending Start. Cancelling the simulated sudo prompt delivered no commands. Verified CLI, screen under all three locales plus a sudo stub on /dev/tty, Xvfb GUI, 20 cycles with stable FD/thread counts and a bounded 50k log flood. Image 16,431,453 bytes, GLIBC max 2.35, local SHA256 `2ae8f22c77c221044420376ac80bbf50a68cbbbc636517a1f71d41adc1dfeaef`. No real password, polkit session or iPhone available. Next check both CI runs on #8.
 
-Both push and pull-request Actions passed for all seven chunks. The [push](https://github.com/vinhUIT01/share-ios-usb-tethering/actions/runs/51015785462) and [PR](https://github.com/vinhUIT01/share-ios-usb-tethering/actions/runs/51015835979) checks at `f098158` include all 33 tests, leak checks, the real screen session, and no-FUSE launch tests. This status update only changes documentation.
+9. **Release** after #8. Build and verify the tag before publishing the matching executable, SHA256 and notes. Verify both assets anonymously. Preserve Muse's merge authority.
 
-## Verified Actions build for the hardware test
+## Historical build from #7
 
 Use the [image and checksum ZIP](https://github.com/vinhUIT01/share-ios-usb-tethering/actions/runs/51015835979/artifacts/17529157747) from the [#7 pull request run](https://github.com/vinhUIT01/share-ios-usb-tethering/actions/runs/51015835979) at `f098158`. After extracting the ZIP, run `sha256sum -c Share-iPhone-x86_64.AppImage.sha256` and `chmod +x Share-iPhone-x86_64.AppImage`. This image is 16,431,361 bytes. Its SHA256 is `c2d882d143ce9b76918c60b4e5337e35a44cbb35676c58eff64c9228853ac1a6`. Other builds can have different digests. Always use the matching checksum.
 

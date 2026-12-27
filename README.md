@@ -17,12 +17,27 @@ chmod +x Share-iPhone-x86_64.AppImage
 ./Share-iPhone-x86_64.AppImage            # GUI: Start / Restart / Kill
 ./Share-iPhone-x86_64.AppImage --cli      # headless terminal, Ctrl+C stops
 ./Share-iPhone-x86_64.AppImage --cli --uplink wlp0s20f3 --no-tailscale
-sudo ./Share-iPhone-x86_64.AppImage --cli # pure terminal, no polkit popup
+sudo ./Share-iPhone-x86_64.AppImage --cli # explicitly start as root
 ```
 
 Plug in the unlocked iPhone; if it was plugged in before Start and the
 log asks, unplug/replug once while waiting (mode switch needs a fresh
 enumeration). The subnet auto-rotates within 10.42–10.49.0.0/24 if taken.
+
+## Privileges on headless Linux
+
+Start the CLI from a terminal. As root it runs the staged helper directly.
+Otherwise it looks for `pkexec` first. If `pkexec` is missing, the CLI
+uses `sudo` in the foreground terminal. Answer the password prompt there.
+The application never reads a password on its helper control pipe.
+Cancelling an authorization request ends that attempt.
+
+When connecting over SSH, use `ssh -t` to allocate a terminal. Inside GNU
+screen, start the command while attached so you can respond to the prompt.
+If both tools are missing, have an administrator install and configure
+sudo, then run `sudo ./Share-iPhone-x86_64.AppImage --cli`. For the desktop
+install pkexec and a polkit authentication agent, or use the terminal CLI.
+The demo with `IOS_TETHER_DRY_RUN=1` always runs without requesting privileges.
 
 ## Desktop
 
@@ -52,7 +67,7 @@ available on Debian 12 and Ubuntu 22.04. Check with `locale charmap`.
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 screen -U -S iphone
 # Inside screen, run the foreground CLI
-sudo ./Share-iPhone-x86_64.AppImage --cli
+./Share-iPhone-x86_64.AppImage --cli
 ```
 
 Detach with Ctrl+A then D. Reattach from a UTF-8 terminal with
@@ -69,13 +84,13 @@ can be intact while the attached display shows mojibake. Changing
 `TERM` alone only describes terminal capabilities. If accents are
 missing despite correct bytes, check the font on the SSH client.
 For a legacy terminal, run
-`sudo ./Share-iPhone-x86_64.AppImage --cli --ascii` for unaccented logs.
+`./Share-iPhone-x86_64.AppImage --cli --ascii` for unaccented logs.
 
 ## Layout
 
 - `appimage/app/window.py` — desktop connection and debug views
 - `appimage/app/app.py` — foreground CLI and helper client
-- `appimage/app/helper.py` — root helper (pkexec, JSON-lines protocol)
+- `appimage/app/helper.py` — root helper (pkexec, terminal sudo or direct, JSON-lines protocol)
 - `appimage/build-*.sh`, `appimage/package.sh` — build stack + AppImage
 - `appimage/tests/` — unit / dry-run / GUI Xvfb tests
 - `share-iphone.sh`, `GUIDE-FINAL.md` — proven manual baseline

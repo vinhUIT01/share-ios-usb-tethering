@@ -290,6 +290,6 @@ class Session(unittest.TestCase):
         with (patch("signal.signal", install),
               patch.object(app, "_cli_foreground", return_value=None),
               patch.object(app.HelperClient, "_stage", side_effect=interrupt),
-              patch.object(app.HelperClient, "send") as send):
+              patch.object(app.HelperClient, "ensure_started") as launch):
             self.assertEqual(app.run_cli("auto", False, True), 0)
-            send.assert_not_called()
+            launch.assert_not_called()

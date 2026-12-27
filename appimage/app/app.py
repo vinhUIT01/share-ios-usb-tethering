@@ -4,8 +4,8 @@
 The desktop starts staging eagerly. The CLI stages the backend (bundled
 usbmuxd/dnsmasq/libs + Python + root helper) into a 0700 dir under
 $XDG_RUNTIME_DIR (root cannot read the AppImage FUSE mount), then spawns
-the helper once via pkexec and talks JSON-lines to it. Start/Restart/Kill
-reuse that one helper, so the password is asked only once.
+one helper (pkexec, sudo in a terminal, or direct as root). Start/Restart/Kill
+reuse the same JSON-lines connection, so the password is asked only once.
 """
 from __future__ import annotations
 
@@ -89,10 +89,30 @@ class LogBuffer:
         return len(self._lines)
 
 
-class HelperClient:
-    """Owns the staged backend dir + pkexec helper subprocess."""
+SUDO_COMMAND = "sudo ./Share-iPhone-x86_64.AppImage --cli"
 
-    def __init__(self, events: queue.Queue[dict[str, Any]], dry_run: bool = False) -> None:
+
+class AuthorizationError(RuntimeError):
+    """The client could not launch a privilege tool."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"{reason} Hãy chạy lại trong terminal: {SUDO_COMMAND}")
+
+
+def _has_foreground_tty() -> bool:
+    # Background jobs can be suspended by SIGTTIN during a password prompt.
+    try:
+        return os.isatty(0) and os.tcgetpgrp(0) == os.getpgrp()
+    except OSError:
+        return False
+
+
+class HelperClient:
+    """Owns the staged backend dir + helper subprocess."""
+
+    def __init__(self, events: queue.Queue[dict[str, Any]], dry_run: bool = False,
+                 *, gui: bool = False) -> None:
+        self.gui = gui
         self.events = events
         self.dry_run = dry_run
         self.proc: subprocess.Popen[str] | None = None
@@ -343,7 +363,17 @@ class HelperClient:
             return argv
         if os.geteuid() == 0:
             return argv
-        return ["pkexec", *argv]
+        if pkexec := shutil.which("pkexec"):
+            return [pkexec, *argv]
+        if self.gui:
+            raise AuthorizationError("Không tìm thấy pkexec. Hãy cài pkexec để dùng giao diện.")
+        sudo = shutil.which("sudo")
+        if not sudo:
+            raise AuthorizationError("Không tìm thấy pkexec hoặc sudo. Hãy cài sudo.")
+        if not _has_foreground_tty():
+            raise AuthorizationError("Không có pkexec và sudo cần terminal để xác thực.")
+        # sudo reads its password from /dev/tty. stdin belongs to the JSON protocol.
+        return [sudo, "--", *argv]
 
     # -- lifecycle ---------------------------------------------------------
     def ensure_started(self) -> None:
@@ -354,14 +384,21 @@ class HelperClient:
         stage = self._stage()
         argv = self._helper_argv(stage)
         self.events.put({"event": "log", "msg": f"Khởi động helper: {' '.join(argv[:2])} ..."})
-        self.proc = subprocess.Popen(
-            argv,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            encoding="utf-8", errors="replace",
-            bufsize=1,
-        )
+        try:
+            self.proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                encoding="utf-8", errors="replace",
+                bufsize=1,
+            )
+        except OSError as exc:
+            # The executable can disappear between PATH lookup and exec.
+            tool = Path(argv[0]).name
+            if tool in ("pkexec", "sudo"):
+                raise AuthorizationError(f"Không chạy được {tool}.") from exc
+            raise
         self._reader = threading.Thread(target=self._read_loop, args=(self.proc,), daemon=True)
         self._reader.start()
 
@@ -388,11 +425,18 @@ class HelperClient:
             self.events.put({"event": "state", "state": "IDLE"})
             return
         self.ensure_started()
+        self._write_command(cmd)
+
+    def _write_command(self, cmd: dict[str, Any]) -> None:
+        """Write only to the current helper, without starting a new one."""
         proc = self.proc
         if proc is None or proc.stdin is None:
             raise RuntimeError("helper chưa chạy")
-        proc.stdin.write(json.dumps(cmd) + "\n")
-        proc.stdin.flush()
+        try:
+            proc.stdin.write(json.dumps(cmd) + "\n")
+            proc.stdin.flush()
+        except BrokenPipeError as exc:
+            raise RuntimeError("Helper đã thoát trước khi nhận lệnh. Kiểm tra quyền root.") from exc
 
     def _close_pipes(self, proc: subprocess.Popen[str]) -> None:
         if self._reader:
@@ -403,16 +447,19 @@ class HelperClient:
                 with contextlib.suppress(OSError):
                     pipe.close()
 
-    def shutdown(self, timeout: float = 30.0) -> None:
+    def shutdown(self, timeout: float = 30.0, *, cancel_pending: bool = False) -> None:
         self._closed.set()
         proc = self.proc
         if proc is not None:
             if proc.stdin is not None and not proc.stdin.closed:
                 with contextlib.suppress(OSError):
-                    proc.stdin.write(json.dumps({"cmd": "quit"}) + "\n")
+                    if not cancel_pending:
+                        proc.stdin.write(json.dumps({"cmd": "quit"}) + "\n")
                     proc.stdin.close()
             try:
-                proc.wait(timeout=timeout)
+                # A password prompt reads /dev/tty, so closing stdin alone
+                # cannot cancel it. No network cleanup is pending before Start.
+                proc.wait(timeout=0 if cancel_pending else timeout)
             except subprocess.TimeoutExpired:
                 # May still be waiting for authentication. A root helper can
                 # take longer to restore the host and cannot be killed by us.
@@ -480,19 +527,23 @@ def run_cli(uplink: str, tailscale: bool, dry_run: bool, ascii_only: bool = Fals
     signal.signal(signal.SIGINT, request_stop)
     foreground = _cli_foreground()
     rc = 0
+    start_sent = False
     try:
         # Extraction can take seconds. Never ask for elevation after a stop
         # signal received while the backend was still being prepared.
         client._stage()
         if stopping:
             return 0
-        client.send({"cmd": "start", "uplink": uplink, "tailscale": tailscale})
-        output("Đang share. Ctrl+C để dừng và dọn dẹp.")
+        # Never queue Start behind a password prompt. Only the authenticated
+        # helper announces IDLE, and it must receive the command itself.
+        client.ensure_started()
         while not stopping:
             try:
                 obj = events.get(timeout=0.15)
             except queue.Empty:
                 continue
+            if stopping:
+                break
             event = obj.get("event")
             if event == "log":
                 output(str(obj.get("msg", "")))
@@ -501,6 +552,10 @@ def run_cli(uplink: str, tailscale: bool, dry_run: bool, ascii_only: bool = Fals
                     f"[state] {obj.get('state')} iface={obj.get('iface')} "
                     f"client_ip={obj.get('client_ip')} uplink={obj.get('uplink')}",
                 )
+                if obj.get("state") == "IDLE" and not start_sent and not stopping:
+                    client._write_command({"cmd": "start", "uplink": uplink, "tailscale": tailscale})
+                    start_sent = True
+                    output("Đang share. Ctrl+C để dừng và dọn dẹp.")
                 if obj.get("state") == "ERROR":
                     rc = 1
                     break
@@ -514,7 +569,7 @@ def run_cli(uplink: str, tailscale: bool, dry_run: bool, ascii_only: bool = Fals
         output(f"Lỗi: {exc}", error=True)
         rc = 1
     finally:
-        client.shutdown()
+        client.shutdown(cancel_pending=stopping and not start_sent)
         if foreground is not None:
             try:
                 _tty_foreground(foreground)

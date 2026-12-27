@@ -10,6 +10,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 app_dir = Path(os.environ.get("APPDIR", ROOT / "squashfs-root"))
@@ -17,7 +18,7 @@ sys.path.insert(0, str(app_dir / "usr" / "share" / "ios-tether"))
 sys.path.append(str(ROOT / "app"))
 
 import window as gui  # noqa: E402
-from app import MAX_LOG_LINES  # noqa: E402
+from app import MAX_LOG_LINES, AuthorizationError  # noqa: E402
 
 
 def pump(app: gui.App, want: str, timeout: float = 20.0) -> None:
@@ -39,6 +40,14 @@ def main() -> int:
     app.update()
     assert not app.btn_start.instate(["disabled"])
     assert app.btn_kill.instate(["disabled"])
+
+    with patch.object(app.helper_client, "send", side_effect=AuthorizationError("Thiếu pkexec.")):
+        app.btn_start.invoke()
+        pump(app, "ERROR")
+        assert "pkexec" in app.hint["text"] and "sudo" in app.hint["text"]
+        assert not app.btn_start.instate(["disabled"])
+        assert app.helper_client.proc is None
+    print("GUI missing pkexec guidance + retry enabled OK")
 
     assert not app.log_text.winfo_ismapped()
     assert app.uplink_var.get() == "Auto"
