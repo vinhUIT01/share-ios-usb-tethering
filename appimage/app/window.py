@@ -8,7 +8,15 @@ from tkinter import font as tkfont
 from tkinter import ttk
 from typing import Any
 
-from app import MAX_LOG_LINES, STATES, HelperClient, LogBuffer, list_uplinks
+from app import (
+    MAX_LOG_LINES,
+    STATES,
+    SUDO_COMMAND,
+    AuthorizationError,
+    HelperClient,
+    LogBuffer,
+    list_uplinks,
+)
 
 BG = "#f6f5f4"
 PAPER = "#ffffff"
@@ -31,7 +39,7 @@ class App(tk.Tk):
         self.title("Share iPhone")
         self.configure(background=BG)
         self.events: queue.Queue[dict[str, Any]] = queue.Queue()
-        self.helper_client = HelperClient(self.events, dry_run=dry_run)
+        self.helper_client = HelperClient(self.events, dry_run=dry_run, gui=True)
         self.log_buffer = LogBuffer()
         self.app_state = "IDLE"
         self._pending: dict[str, Any] | None = None
@@ -282,6 +290,8 @@ class App(tk.Tk):
             self._log(f"Không gửi được lệnh cho helper: {exc}")
             self._starting = False
             self._set_state("ERROR")
+            if isinstance(exc, AuthorizationError):
+                self.hint.configure(text=f"Cài pkexec hoặc chạy trong terminal:\n{SUDO_COMMAND}")
 
     def on_copy_log(self) -> None:
         self.clipboard_clear()

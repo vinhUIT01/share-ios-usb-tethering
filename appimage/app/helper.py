@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Root helper for iOS USB reverse tethering (Share iPhone AppImage).
 
-Runs as root via pkexec, spawned once by the unprivileged GUI.
+Runs as root, launched once by the desktop or CLI (directly, via pkexec or sudo).
 Protocol: JSON lines on stdin (commands) and stdout (events).
 
 Commands:  {"cmd": "start"|"restart"|"stop"|"status"|"quit",
@@ -884,7 +884,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     dry = bool(args.dry_run or os.environ.get("IOS_TETHER_HELPER_DRY_RUN") == "1")
     if not dry and os.geteuid() != 0:
-        stdout_emit({"event": "log", "msg": "Helper phải chạy root (qua pkexec)."})
+        stdout_emit({"event": "log", "msg": "Helper cần quyền root. Hãy dùng pkexec hoặc sudo."})
         return 2
     # The CLI owns terminal interrupts. It sends quit or closes the pipe.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
