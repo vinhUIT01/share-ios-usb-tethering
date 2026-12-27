@@ -138,3 +138,23 @@ regress those; if a part cannot migrate, document why with evidence and
 adopt the rest (e.g. uruntime fallback) — do not silently keep the
 traditional linuxdeploy-style assumptions. Verify the built artifact
 runs with FUSE unavailable (extract/namespace path) in CI/demo.
+## Amendment 2026-12-27 (Morton, real-hardware bug): pkexec missing + GitHub Release
+
+On headless Debian (no polkit), `./Share-iPhone-x86_64.AppImage --cli`
+dies with `Lỗi: [Errno 2] No such file or directory: 'pkexec'`. Fix now:
+privilege escalation must self-heal — if already root run helper
+directly; else prefer pkexec when present, fall back to `sudo` (terminal
+password prompt, works in screen/ssh), else print a clear Vietnamese
+error telling the user to rerun with sudo. Never crash with raw Errno.
+Apply to GUI path too where sensible (GUI without pkexec should explain,
+not traceback). Add tests simulating missing pkexec (PATH without it,
+sudo present/absent, already-root) and verify CLI dry-run in each case.
+
+Also: GitHub Releases page is empty — the AppImage only exists as an
+Actions artifact. Publish a proper GitHub Release (tag, e.g. v3.7 or
+next version) with the AppImage + .sha256 attached, release notes
+summarising changes and hardware checklist. Wire CI so tagged builds
+create/update the release automatically if connector/workflow
+permissions allow; if workflow writes are blocked, state it in STATUS
+and Muse will create the release. Verify the release page shows the
+assets downloadable without Actions access.
