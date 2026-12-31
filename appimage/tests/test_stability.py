@@ -29,6 +29,44 @@ class Session(unittest.TestCase):
         self.h = helper.Helper(self.root, self.root / "run", self.events.append, dry_run=True)
         self.addCleanup(self.h.handle, {"cmd": "quit"})
 
+    def test_cli_config(self) -> None:
+        with patch.dict(os.environ, IOS_TETHER_DRY_RUN="0"), patch.object(
+                app, "run_cli", return_value=0) as run:
+            app.main(["--cli"])
+            run.assert_called_once_with("auto", True, False, False)
+            os.environ["IOS_TETHER_DRY_RUN"] = "1"
+            app.main(["--cli", "--uplink", "eth0.2", "--ascii", "--no-tailscale"])
+            run.assert_called_with("eth0.2", False, True, True)
+
+    def test_invalid_uplinks(self) -> None:
+        self.h.iface, self.h.aux = "data", "aux"
+        for name in ("lo", "tailscale0", "data", "aux", "../eth0", "-a", "a" * 16):
+            with self.subTest(name=name), self.assertRaisesRegex(helper._StartAborted, "Uplink"):
+                self.h._detect_uplink(name)
+
+    def test_snapshot_preserves_inactive_units_and_existing_lan(self) -> None:
+        fake = self.h.runner._fake_stdout
+        for prefs, expected in (('{"ExitNodeAllowLANAccess": true}', True),
+                                ('{"ExitNodeAllowLANAccess": "false"}', None),
+                                ("invalid", None), ("null", None)):
+            with self.subTest(prefs=prefs), patch.object(
+                    self.h.runner, "_fake_stdout",
+                    side_effect=lambda cmd: prefs if "debug" in cmd else
+                    "inactive" if "is-active" in cmd else fake(cmd)):
+                self.h.runner.recorded.clear()
+                self.h.take_snapshot()
+                self.assertIs(self.h.snapshot.tailscale_allow_lan, expected)
+                self.h._do_start("eth0", True)
+                self.h.cleanup()
+                commands = self.h.runner.recorded.copy()
+                self.h.cleanup()
+                self.assertEqual(commands, self.h.runner.recorded)
+                self.assertFalse(any(c[:2] in (["systemctl", "start"], ["tailscale", "set"])
+                                     for c in commands))
+                for chain in helper.CHAINS:
+                    for action in ("-D", "-F", "-X"):
+                        self.assertTrue(any(action in c and c[-1] == chain for c in commands))
+
     def test_subnet_rotation_and_expiry(self) -> None:
         self.assertEqual(helper.choose_subnet_base("eth0 UP 10.42.0.4/24",
                                                   "10.43.0.0/24 dev lan"), 44)

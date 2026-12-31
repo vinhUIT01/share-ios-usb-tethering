@@ -384,6 +384,7 @@ class HelperClient:
         stage = self._stage()
         argv = self._helper_argv(stage)
         self.events.put({"event": "log", "msg": f"Khởi động helper: {' '.join(argv[:2])} ..."})
+        tool = Path(argv[0]).name
         try:
             self.proc = subprocess.Popen(
                 argv,
@@ -395,16 +396,16 @@ class HelperClient:
             )
         except OSError as exc:
             # The executable can disappear between PATH lookup and exec.
-            tool = Path(argv[0]).name
             if tool in ("pkexec", "sudo"):
                 raise AuthorizationError(f"Không chạy được {tool}.") from exc
             raise
-        self._reader = threading.Thread(target=self._read_loop, args=(self.proc,), daemon=True)
+        self._reader = threading.Thread(target=self._read_loop, args=(self.proc, tool), daemon=True)
         self._reader.start()
 
-    def _read_loop(self, proc: subprocess.Popen[str]) -> None:
+    def _read_loop(self, proc: subprocess.Popen[str], tool: str) -> None:
         if proc.stdout is None:
             return
+        ready = False
         for line in proc.stdout:
             line = line.strip()
             if not line:
@@ -414,11 +415,19 @@ class HelperClient:
             except ValueError:
                 obj = {"event": "log", "msg": line}
             if isinstance(obj, dict):
+                if obj.get("event") == "state" and obj.get("state") == "IDLE":
+                    ready = True
+                    obj["pid"] = proc.pid
                 # Keep draining the child under log floods. State events must
                 # always get through, even when the UI is busy or closing.
                 if obj.get("event") != "log" or self.events.qsize() < MAX_LOG_LINES:
                     self.events.put(obj)
-        self.events.put({"event": "helper_exit", "rc": proc.wait(), "pid": proc.pid})
+        rc = proc.wait()
+        exit_event: dict[str, Any] = {"event": "helper_exit", "rc": rc, "pid": proc.pid}
+        if not ready and tool in ("pkexec", "sudo"):
+            reason = "Đã hủy xác thực" if tool == "pkexec" and rc == 126 else "Không khởi động được helper"
+            exit_event["hint"] = f"{reason} qua {tool}. Kiểm tra quyền và thử lại."
+        self.events.put(exit_event)
 
     def send(self, cmd: dict[str, Any]) -> None:
         if cmd["cmd"] == "stop" and (self.proc is None or self.proc.poll() is not None):
@@ -560,7 +569,9 @@ def run_cli(uplink: str, tailscale: bool, dry_run: bool, ascii_only: bool = Fals
                     rc = 1
                     break
             elif event == "helper_exit":
-                output(f"Helper đã thoát (rc={obj.get('rc')}).")
+                output(f"Helper đã thoát (rc={obj.get('rc')}).", error=True)
+                if hint := obj.get("hint"):
+                    output(f"{hint} Có thể chạy trong terminal: {SUDO_COMMAND}", error=True)
                 rc = 1
                 break
         if stopping:
@@ -601,9 +612,18 @@ def main(argv: list[str] | None = None) -> int:
     dry_run = os.environ.get("IOS_TETHER_DRY_RUN") == "1"
     if args.cli:
         return run_cli(args.uplink, not args.no_tailscale, dry_run, args.ascii)
-    from window import App
+    try:
+        from tkinter import TclError
 
-    app = App(dry_run=dry_run)
+        from window import App
+    except ImportError:
+        print("Không tải được Tk. Hãy cài python3-tk hoặc chạy với --cli.", file=sys.stderr)
+        return 1
+    try:
+        app = App(dry_run=dry_run)
+    except TclError:
+        print("Không mở được giao diện. Kiểm tra DISPLAY hoặc chạy với --cli.", file=sys.stderr)
+        return 1
     app.mainloop()
     return 0
 

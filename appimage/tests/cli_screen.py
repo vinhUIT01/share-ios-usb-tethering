@@ -22,6 +22,31 @@ def clean(root: Path) -> None:
 SUCCESS = "THÀNH CÔNG: iPhone nhận IP 10.42.0.26".encode()
 
 
+def headless_smoke() -> None:
+    env = dict(os.environ, IOS_TETHER_DRY_RUN="1", IOS_TETHER_HELPER_DRY_RUN="1")
+    for key in ("DISPLAY", "WAYLAND_DISPLAY", "APPDIR", "APPIMAGE"):
+        env.pop(key, None)
+
+    def check(args: list[str], rc: int, expected: str) -> None:
+        result = subprocess.run([str(APP), *args], env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, encoding="utf-8", timeout=20)
+        output = result.stdout + result.stderr
+        assert result.returncode == rc and expected in output, (args, result.returncode, output)
+        assert "Traceback" not in output, output
+
+    check(["--help"], 0, "--cli")
+    check([], 1, "--cli")
+    check(["--cli", "--uplink"], 2, "--uplink")
+    check(["--cli", "--uplink", "lo"], 1, "Uplink không hợp lệ")
+    if os.geteuid() != 0:
+        with tempfile.TemporaryDirectory() as tmp:
+            env.update(PATH=tmp, IOS_TETHER_DRY_RUN="0")
+            check(["--cli"], 1, "Không tìm thấy pkexec hoặc sudo")
+            (Path(tmp) / "sudo").symlink_to("/bin/false")
+            check(["--cli"], 1, "sudo cần terminal")
+    print("Headless AppImage help and errors OK")
+
+
 def run(locale: str | None, *, sudo_prompt: bool = False) -> None:
     env = {k: v for k, v in os.environ.items()
            if not k.startswith("LC_") and k not in ("DISPLAY", "LANG", "LANGUAGE", "STY")}
@@ -101,6 +126,7 @@ exec "$@" --dry-run
 
 
 if __name__ == "__main__":
+    headless_smoke()
     for lang in ("C.UTF-8", "C", None):
         run(lang)
     if os.geteuid() != 0:
