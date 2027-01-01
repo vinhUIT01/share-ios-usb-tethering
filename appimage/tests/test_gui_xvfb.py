@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -41,13 +42,31 @@ def main() -> int:
     assert not app.btn_start.instate(["disabled"])
     assert app.btn_kill.instate(["disabled"])
 
-    with patch.object(app.helper_client, "send", side_effect=AuthorizationError("Thiếu pkexec.")):
+    with patch.object(app.helper_client, "ensure_started", side_effect=AuthorizationError("Thiếu pkexec.")):
         app.btn_start.invoke()
         pump(app, "ERROR")
         assert "pkexec" in app.hint["text"] and "sudo" in app.hint["text"]
         assert not app.btn_start.instate(["disabled"])
         assert app.helper_client.proc is None
     print("GUI missing pkexec guidance + retry enabled OK")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        launcher = Path(tmp) / "pkexec"
+        launcher.write_text("#!/bin/sh\nexit 126\n")
+        launcher.chmod(0o700)
+        with patch.object(app.helper_client, "_helper_argv", return_value=[str(launcher)]):
+            app.btn_start.invoke()
+            pump(app, "ERROR")
+            assert "Đã hủy xác thực qua pkexec" in app.hint["text"]
+            assert not app.btn_start.instate(["disabled"])
+        # A launcher waiting for authorization must never receive Start.
+        launcher.write_text('#!/bin/sh\nread -r cmd\necho "$cmd" > "$0.received"\nexit 126\n')
+        with patch.object(app.helper_client, "_helper_argv", return_value=[str(launcher)]):
+            app.btn_start.invoke()
+            app.btn_kill.invoke()
+            pump(app, "ERROR")
+            assert (Path(tmp) / "pkexec.received").read_text().strip() == '{"cmd": "stop"}'
+    print("GUI cancelled pkexec + Kill before authorization + retry enabled OK")
 
     assert not app.log_text.winfo_ismapped()
     assert app.uplink_var.get() == "Auto"
@@ -135,8 +154,11 @@ def main() -> int:
     assert app.btn_start.winfo_ismapped() and not app.log_text.winfo_ismapped()
     print(f"GUI 50k flood RSS KiB {flood_rss} -> {rss()}, cap, copy, autoscroll OK")
 
+    app.btn_start.invoke()
+    pump(app, "RUNNING")
     stage = app.helper_client.stage_dir
     app.on_close()
+    assert proc.poll() == 0
     assert stage is None or not stage.exists()
     print("GUI close + stage cleanup OK")
     print("GUI_XVFB_PASS")

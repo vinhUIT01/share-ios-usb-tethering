@@ -64,6 +64,26 @@ class TestParsing(unittest.TestCase):
             self.assertEqual((real, aux), ("enxAAA2", "enxAAA4"))
 
 
+    def test_replug_on_different_ports(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            net = Path(tmp) / "net"
+            for port in range(5):
+                name = f"usb{port}"
+                device = Path(tmp) / f"3-{port + 1}"
+                device.mkdir()
+                (device / "driver").symlink_to(Path(tmp) / "cdc_ncm")
+                (device / "bInterfaceNumber").write_text("02")
+                entry = net / name
+                entry.mkdir(parents=True)
+                (entry / "device").symlink_to(device)
+                for vendor, config in (("ffff", "5"), ("05ac", "4"), ("05ac", "5")):
+                    (device / "idVendor").write_text(vendor)
+                    (device / "bConfigurationValue").write_text(config)
+                    expected = name if (vendor, config) == ("05ac", "5") else None
+                    self.assertEqual(helper_mod.find_iphone_ifaces(net), (expected, None))
+                shutil.rmtree(device)
+                self.assertEqual(helper_mod.find_iphone_ifaces(net), (None, None))
+
     def test_find_ifaces_symlink_sysfs(self) -> None:
         # Real sysfs: /sys/class/net/<if>/device -> ../../devices/.../3-2:5.2
         with tempfile.TemporaryDirectory() as tmp:

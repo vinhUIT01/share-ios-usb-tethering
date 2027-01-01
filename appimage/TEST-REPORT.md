@@ -1,5 +1,22 @@
 # Share iPhone AppImage — Báo cáo build & test
 
+## Kiểm tra sau v3.7 không cần iPhone
+
+Sau khi build, chạy `./appimage/verify.sh` bằng người dùng thường để
+kiểm tra cả nhánh sudo. Cài công cụ Python bằng
+`python3 -m pip install -r requirements.txt` trong môi trường ảo.
+
+- AppImage không có DISPLAY chạy `--help`, báo lỗi khi mở GUI, thiếu
+  giá trị `--uplink`, chọn `lo`, thiếu công cụ xác thực hoặc thiếu TTY.
+- Xvfb kiểm tra hủy pkexec, Kill khi chờ xác thực, thử lại và đóng khi
+  đang chạy. GNU screen dùng sudo giả qua TTY. Không nhập mật khẩu thật.
+- Sysfs giả lập năm lần đổi cổng, config 4/5 và ngắt USB. Kiểm tra
+  lệnh khôi phục từ snapshot, kể cả khi service và socket không chạy
+  hoặc tùy chọn Tailscale đã bật hay không đọc được.
+
+Các thử nghiệm này không thay đổi mạng thật. Giữ nguyên các mục
+[nghiệm thu trên máy thật](#checklist-nghiệm-thu-trên-máy-thật) cho VinhDebian.
+
 ## Sửa lỗi Debian headless • 27/12/2026
 
 - [Release v3.7](https://github.com/vinhUIT01/share-ios-usb-tethering/releases/tag/v3.7)

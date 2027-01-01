@@ -26,7 +26,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y autoconf automake libtool pkg-config libudev-dev libssl-dev libcurl4-openssl-dev patchelf screen xvfb xauth shellcheck
-          python -m pip install ruff==0.17.8 mypy==2.5.0 bandit==1.9.4
+          python -m pip install -r requirements.txt
       - run: ./appimage/bootstrap.sh
       - run: ./appimage/verify.sh
       - name: Start without FUSE on musl and on older glibc

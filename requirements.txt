@@ -1,0 +1,4 @@
+# The app uses the standard library and system Tk. CI verification tools:
+ruff==0.17.8
+mypy==2.5.0
+bandit==1.9.4

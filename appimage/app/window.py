@@ -43,6 +43,7 @@ class App(tk.Tk):
         self.log_buffer = LogBuffer()
         self.app_state = "IDLE"
         self._pending: dict[str, Any] | None = None
+        self._after_auth: dict[str, Any] | None = None
         self._starting = False
         self._closing = False
         self._debug = False
@@ -284,8 +285,17 @@ class App(tk.Tk):
             self.hint.configure(text="Preparing the USB service…")
             return
         self._pending = None
+        self._after_auth = None
         try:
-            self.helper_client.send(cmd)
+            proc = self.helper_client.proc
+            if not self._starting:
+                self.helper_client.send(cmd)
+            elif proc is None or proc.poll() is not None:
+                # Keep Start out of the pipe until authorization succeeds.
+                self.helper_client.ensure_started()
+                self._after_auth = cmd
+            else:
+                self.helper_client._write_command(cmd)
         except (OSError, RuntimeError) as exc:
             self._log(f"Không gửi được lệnh cho helper: {exc}")
             self._starting = False
@@ -307,7 +317,7 @@ class App(tk.Tk):
         self._pending = None
         self._set_state("STOPPING")
         self.update_idletasks()
-        self.helper_client.shutdown()
+        self.helper_client.shutdown(cancel_pending=self._after_auth is not None)
         self.destroy()
 
     def _poll_events(self) -> None:
@@ -335,6 +345,17 @@ class App(tk.Tk):
             self.hint.configure(text="Unlock your iPhone, then reconnect the cable.")
         elif kind == "state":
             state = str(obj.get("state", "IDLE"))
+            if state == "IDLE" and self._after_auth:
+                proc = self.helper_client.proc
+                if proc and proc.pid == obj.get("pid"):
+                    cmd, self._after_auth = self._after_auth, None
+                    try:
+                        self.helper_client._write_command(cmd)
+                    except (OSError, RuntimeError) as exc:
+                        self._log(str(exc))
+                        self._starting = False
+                        self._set_state("ERROR")
+                return
             # An initial IDLE or the old session's STOPPING is not a response
             # to the new Start. Wait for its own STARTING before re-enabling.
             if self._starting and state not in ("STARTING", "ERROR"):
@@ -352,9 +373,13 @@ class App(tk.Tk):
         elif kind == "helper_exit":
             proc = self.helper_client.proc
             if proc and proc.pid == obj.get("pid") and self.app_state != "IDLE":
+                self._after_auth = None
                 self._log(f"Helper đã thoát (rc={obj.get('rc')}).")
                 self._starting = False
                 self._set_state("ERROR")
+                if hint := obj.get("hint"):
+                    self._log(hint)
+                    self.hint.configure(text=f"{hint}\n{SUDO_COMMAND}")
 
     def _set_state(self, state: str) -> None:
         self.app_state = state if state in STATES else "ERROR"

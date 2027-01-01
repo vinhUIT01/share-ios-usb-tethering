@@ -83,7 +83,7 @@ class Authorization(unittest.TestCase):
                 self.launcher(tool)
             with self.subTest(added=tool):
                 self.cli(0, dry_run=True)
-                with patch("os.geteuid", return_value=0):
+                with patch("os.geteuid", return_value=0), patch("os.isatty", return_value=False):
                     self.cli(0)
                 self.assertFalse(self.record.exists())
 
@@ -108,10 +108,23 @@ class Authorization(unittest.TestCase):
 
     def test_cancel_does_not_retry(self) -> None:
         self.launcher("sudo", "exit 1")
-        self.assertIn("rc=1", self.cli(1))
+        output = self.cli(1)
+        self.assertIn("rc=1", output)
+        self.assertIn("qua sudo", output)
         self.launcher("pkexec", "exit 126")
-        self.assertIn("rc=126", self.cli(1))
+        output = self.cli(1)
+        self.assertIn("rc=126", output)
+        self.assertIn("Đã hủy xác thực qua pkexec", output)
         self.assertEqual(len(self.record.read_text().splitlines()), 2)
+
+    def test_pkexec_denied_without_tty(self) -> None:
+        self.launcher("pkexec", "exit 127")
+        self.launcher("sudo")
+        with patch("os.tcgetpgrp", side_effect=OSError):
+            output = self.cli(1)
+        self.assertIn("qua pkexec", output)
+        self.assertIn(app.SUDO_COMMAND, output)
+        self.assertEqual(len(self.record.read_text().splitlines()), 1)
 
     def test_stop_during_sudo_prompt_never_queues_start(self) -> None:
         # Only inspect the pipe once SIGTERM arrives. Bound the wait even on failure.
